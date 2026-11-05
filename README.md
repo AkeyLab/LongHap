@@ -33,7 +33,7 @@ longhap --help
 <summary>Install with <code>conda</code></summary>
 
 ```commandline
-conda install longhap
+conda install bioconda::longhap
 longhap --help
 ```
 </details>
