@@ -78,6 +78,37 @@ def classify(ref, alt):
     return 'Other'
 
 
+def is_snv(ref, alt):
+    """REF and every ALT a single base -- the definition ``--only_snvs`` filters on.
+
+    Unlike ``classify(...) == 'SNP'`` this keeps a multi-allelic SNV (A -> C,G).
+    """
+    return len(ref) == 1 and all(len(a) == 1 for a in alt)
+
+
+def snv_sites(overlapping_sites, target, gt):
+    """The rows of ``overlapping_sites`` where both files hold an SNV.
+
+    Taken after matching rather than at load time, so the SNV-only statistics
+    rest on exactly the loading, duplicate handling and matching every other
+    statistic of the run does.  PS is untouched: two SNVs a tool connected
+    only through an indel keep their shared PS and so stay in one block, which
+    is right, since the tool does claim them phased together.
+    """
+    keep = [is_snv(target.ref[i], target.alt[i]) and is_snv(gt.ref[j], gt.alt[j])
+            for i, j in overlapping_sites]
+    return overlapping_sites[np.array(keep, dtype=bool)].reshape(-1, 2)
+
+
+# Endpoint classes a new connection is stratified into (see evaluate_new_junctions)
+ENDPOINT_CLASSES = ('snv_snv', 'snv_nonsnv', 'nonsnv_nonsnv')
+
+
+def endpoint_class(target, i0, i1):
+    n_snv = is_snv(target.ref[i0], target.alt[i0]) + is_snv(target.ref[i1], target.alt[i1])
+    return ENDPOINT_CLASSES[2 - n_snv]
+
+
 def parse_allele_frequency(variant):
     """``INFO/AF`` as a float, NaN when the variant carries no AF at all.
 
@@ -135,7 +166,7 @@ def load_phasing(vcf_f, sample=None, only_snvs=False, keep_duplicate_positions=F
         alt = tuple(a.upper() for a in variant.ALT)
         if len(alt) >= MAX_GENOTYPE_ALLELES:
             continue
-        if only_snvs and not (len(ref) == 1 and all(len(a) == 1 for a in alt)):
+        if only_snvs and not is_snv(ref, alt):
             continue
 
         # whatshap keys on the 0-based start position
@@ -393,6 +424,9 @@ class JunctionResult:
     naive_errors: int = 0
     naive_no_truth_frame: int = 0       # of those, unevaluable at the naive endpoints
     naive_differs: int = 0              # joins where the naive pair is not the scored pair
+    # assessed connections / errors by the variant types of their two endpoints
+    by_endpoint_junctions: Optional[Counter] = None
+    by_endpoint_errors: Optional[Counter] = None
     # only filled in without a baseline call set
     at_singleton: int = 0               # junctions touching a singleton target block
     errors_at_singleton: int = 0        # of those, the ones that are errors
@@ -929,7 +963,8 @@ def evaluate_new_junctions(overlapping_sites, target, gt, baseline_of):
         for pair in block:
             block_of[tuple(pair)] = key
 
-    result = JunctionResult(positions=[])
+    result = JunctionResult(positions=[], by_endpoint_junctions=Counter(),
+                            by_endpoint_errors=Counter())
     chains: Dict[tuple, List[tuple]] = defaultdict(list)
     scored_baseline: Counter = Counter()
     # First and last scorable variant of each baseline block, taken over every
@@ -981,8 +1016,14 @@ def evaluate_new_junctions(overlapping_sites, target, gt, baseline_of):
                 result.no_truth_frame += 1      # no shared frame to judge against
                 continue
             result.junctions += 1
+            # Which variant types carry the join.  An indel endpoint is phased
+            # less reliably than an SNV, so a wrong join here may be the indel's
+            # own error rather than a wrong block orientation.
+            kind = endpoint_class(target, i0, i1)
+            result.by_endpoint_junctions[kind] += 1
             if agree[k] != agree[k + 1]:
                 result.errors += 1
+                result.by_endpoint_errors[kind] += 1
                 result.positions.append(interval(target, chain[k][0], chain[k + 1][0]))
 
             # The same join, scored where a reader would naively look for it: at
@@ -1082,9 +1123,40 @@ def report_anchored(result, header, noun):
         print_stat(f'by type: {name}', count)
 
 
+def report_new_connections(n, header):
+    print()
+    print(f'{header}:'.rjust(LABEL_WIDTH), '-' * COUNT_WIDTH)
+    print_stat('new connections assessed', n.junctions)
+    print_stat('connection errors', n.errors)
+    print_stat('connection error rate', percent(n.errors, n.junctions))
+    print_stat('baseline blocks scanned', n.baseline_blocks)
+    print_stat('--> target blocks they form', n.target_blocks)
+    print_stat('--> joins between them', n.baseline_blocks - n.target_blocks)
+    print_stat('of those, holding one scorable variant', n.singleton_baseline_blocks)
+    print_stat('target blocks holding one scorable variant', n.singleton_target_blocks)
+    print_stat('target blocks with interleaved baseline blocks', n.interleaved_blocks)
+    print_stat('joins the target made over all variants', n.structural_joins)
+    print_stat('--> not assessed, no truth variant',
+               n.structural_joins - n.junctions - n.no_truth_frame)
+    print_stat('--> not assessed, no truth frame', n.no_truth_frame)
+    print_stat('variants skipped, unphased in baseline', n.skipped_no_baseline_phase)
+    print_stat('naive: connections assessed', n.naive_junctions)
+    print_stat('naive: connection errors', n.naive_errors)
+    print_stat('naive: connection error rate', percent(n.naive_errors, n.naive_junctions))
+    print_stat('--> not assessed, no truth frame', n.naive_no_truth_frame)
+    print_stat('--> joins where the naive pair differs', n.naive_differs)
+    if n.by_endpoint_junctions is not None:
+        for kind in ENDPOINT_CLASSES:
+            assessed = n.by_endpoint_junctions[kind]
+            errors = n.by_endpoint_errors[kind]
+            print_stat(f'{kind}: assessed / errors', f'{assessed}/{errors}')
+            print_stat(f'{kind}: error rate', percent(errors, assessed))
+
+
 def report(target, gt, overlapping_sites, within, junctions, chromosome_wide,
            new_connections=None, sv=None, genes=None, names=('truth', 'query'),
-           windowed=None, rare=None, rare_sv=None):
+           windowed=None, rare=None, rare_sv=None, snv_within=None, snv_chrwide=None,
+           snv_new_connections=None, snv_windowed=None):
     gt_name, target_name = names
     print('VARIANT COUNTS (heterozygous / all): ')
     for name, vs in ((gt_name, gt), (target_name, target)):
@@ -1104,11 +1176,16 @@ def report(target, gt, overlapping_sites, within, junctions, chromosome_wide,
     print_stat('--> covered variants', within.covered_variants)
 
     report_switches(within, 'WITHIN PHASE BLOCKS')
+    if snv_within is not None:
+        report_switches(snv_within, 'WITHIN PHASE BLOCKS, SNVs only')
 
     for prefix, _, header in WINDOW_SECTIONS:
         result = (windowed or {}).get(prefix)
         if result is not None:
             report_windows(result, header)
+        result = (snv_windowed or {}).get(prefix)
+        if result is not None:
+            report_windows(result, f'{header}, SNVs only')
 
     if sv is not None:
         report_anchored(sv, 'SV PHASING (SNP-anchored)', 'non-SNPs')
@@ -1131,28 +1208,9 @@ def report(target, gt, overlapping_sites, within, junctions, chromosome_wide,
                        junctions.junctions - junctions.at_singleton))
 
     if new_connections is not None:
-        n = new_connections
-        print()
-        print('NEW CONNECTIONS (vs baseline):'.rjust(LABEL_WIDTH), '-' * COUNT_WIDTH)
-        print_stat('new connections assessed', n.junctions)
-        print_stat('connection errors', n.errors)
-        print_stat('connection error rate', percent(n.errors, n.junctions))
-        print_stat('baseline blocks scanned', n.baseline_blocks)
-        print_stat('--> target blocks they form', n.target_blocks)
-        print_stat('--> joins between them', n.baseline_blocks - n.target_blocks)
-        print_stat('of those, holding one scorable variant', n.singleton_baseline_blocks)
-        print_stat('target blocks holding one scorable variant', n.singleton_target_blocks)
-        print_stat('target blocks with interleaved baseline blocks', n.interleaved_blocks)
-        print_stat('joins the target made over all variants', n.structural_joins)
-        print_stat('--> not assessed, no truth variant',
-                   n.structural_joins - n.junctions - n.no_truth_frame)
-        print_stat('--> not assessed, no truth frame', n.no_truth_frame)
-        print_stat('variants skipped, unphased in baseline', n.skipped_no_baseline_phase)
-        print_stat('naive: connections assessed', n.naive_junctions)
-        print_stat('naive: connection errors', n.naive_errors)
-        print_stat('naive: connection error rate', percent(n.naive_errors, n.naive_junctions))
-        print_stat('--> not assessed, no truth frame', n.naive_no_truth_frame)
-        print_stat('--> joins where the naive pair differs', n.naive_differs)
+        report_new_connections(new_connections, 'NEW CONNECTIONS (vs baseline)')
+    if snv_new_connections is not None:
+        report_new_connections(snv_new_connections, 'NEW CONNECTIONS, SNVs only')
 
     if genes is not None:
         print()
@@ -1170,6 +1228,8 @@ def report(target, gt, overlapping_sites, within, junctions, chromosome_wide,
         print_stat('genes with a single heterozygous site', genes.single_site_genes)
 
     report_switches(chromosome_wide, 'CHROMOSOME-WIDE (blocks concatenated)')
+    if snv_chrwide is not None:
+        report_switches(snv_chrwide, 'CHROMOSOME-WIDE, SNVs only')
 
 
 def switch_columns(prefix, result):
@@ -1250,9 +1310,52 @@ def anchored_columns(prefix, result):
     return out
 
 
+def newconn_columns(prefix, n):
+    """The new-connection statistics, named under one section prefix."""
+    keys = ('assessed', 'errors', 'rate', 'baseline_blocks', 'target_blocks', 'joins_between',
+            'singleton_baseline_blocks', 'singleton_target_blocks', 'interleaved_blocks',
+            'joins_total', 'not_assessed_no_truth_variant',
+            'not_assessed_no_truth_frame', 'skipped_unphased_baseline',
+            'naive_assessed', 'naive_errors', 'naive_rate',
+            'naive_no_truth_frame', 'naive_differs')
+    keys += tuple(f'{kind}_{stat}' for kind in ENDPOINT_CLASSES
+                  for stat in ('assessed', 'errors', 'rate'))
+    if n is None:
+        return {f'{prefix}_{k}': '' for k in keys}
+    values = {
+        'assessed': n.junctions,
+        'errors': n.errors,
+        'rate': fraction(n.errors, n.junctions),
+        'baseline_blocks': n.baseline_blocks,
+        'target_blocks': n.target_blocks,
+        'joins_between': n.baseline_blocks - n.target_blocks,
+        'singleton_baseline_blocks': n.singleton_baseline_blocks,
+        'singleton_target_blocks': n.singleton_target_blocks,
+        'interleaved_blocks': n.interleaved_blocks,
+        'joins_total': n.structural_joins,
+        'not_assessed_no_truth_variant': n.structural_joins - n.junctions - n.no_truth_frame,
+        'not_assessed_no_truth_frame': n.no_truth_frame,
+        'skipped_unphased_baseline': n.skipped_no_baseline_phase,
+        'naive_assessed': n.naive_junctions,
+        'naive_errors': n.naive_errors,
+        'naive_rate': fraction(n.naive_errors, n.naive_junctions),
+        'naive_no_truth_frame': n.naive_no_truth_frame,
+        'naive_differs': n.naive_differs,
+    }
+    by_j = n.by_endpoint_junctions or Counter()
+    by_e = n.by_endpoint_errors or Counter()
+    for kind in ENDPOINT_CLASSES:
+        values[f'{kind}_assessed'] = by_j[kind]
+        values[f'{kind}_errors'] = by_e[kind]
+        values[f'{kind}_rate'] = fraction(by_e[kind], by_j[kind])
+    assert set(values) == set(keys)
+    return {f'{prefix}_{k}': values[k] for k in keys}
+
+
 def collect_summary(args, target, gt, overlapping_sites, within, junctions, chromosome_wide,
                     new_connections=None, sv=None, genes=None, windowed=None,
-                    rare=None, rare_sv=None):
+                    rare=None, rare_sv=None, snv_within=None, snv_chrwide=None,
+                    snv_new_connections=None, snv_windowed=None):
     """Every statistic the report prints, as one flat row.
 
     Built from the same result objects report() reads, so the two cannot disagree.
@@ -1307,37 +1410,12 @@ def collect_summary(args, target, gt, overlapping_sites, within, junctions, chro
         'junction_rate_intact': fraction(clean_errors, clean_junctions),
     })
 
-    if new_connections is None:
-        row.update({f'newconn_{k}': '' for k in (
-            'assessed', 'errors', 'rate', 'baseline_blocks', 'target_blocks', 'joins_between',
-            'singleton_baseline_blocks', 'singleton_target_blocks', 'interleaved_blocks',
-            'joins_total', 'not_assessed_no_truth_variant',
-            'not_assessed_no_truth_frame', 'skipped_unphased_baseline',
-            'naive_assessed', 'naive_errors', 'naive_rate',
-            'naive_no_truth_frame', 'naive_differs')})
-    else:
-        n = new_connections
-        row.update({
-            'newconn_assessed': n.junctions,
-            'newconn_errors': n.errors,
-            'newconn_rate': fraction(n.errors, n.junctions),
-            'newconn_baseline_blocks': n.baseline_blocks,
-            'newconn_target_blocks': n.target_blocks,
-            'newconn_joins_between': n.baseline_blocks - n.target_blocks,
-            'newconn_singleton_baseline_blocks': n.singleton_baseline_blocks,
-            'newconn_singleton_target_blocks': n.singleton_target_blocks,
-            'newconn_interleaved_blocks': n.interleaved_blocks,
-            'newconn_joins_total': n.structural_joins,
-            'newconn_not_assessed_no_truth_variant':
-                n.structural_joins - n.junctions - n.no_truth_frame,
-            'newconn_not_assessed_no_truth_frame': n.no_truth_frame,
-            'newconn_skipped_unphased_baseline': n.skipped_no_baseline_phase,
-            'newconn_naive_assessed': n.naive_junctions,
-            'newconn_naive_errors': n.naive_errors,
-            'newconn_naive_rate': fraction(n.naive_errors, n.naive_junctions),
-            'newconn_naive_no_truth_frame': n.naive_no_truth_frame,
-            'newconn_naive_differs': n.naive_differs,
-        })
+    row.update(newconn_columns('newconn', new_connections))
+    row.update(switch_columns('snv_within', snv_within))
+    row.update(switch_columns('snv_chrwide', snv_chrwide))
+    row.update(newconn_columns('snv_newconn', snv_new_connections))
+    for prefix, _, _ in WINDOW_SECTIONS:
+        row.update(window_columns(f'snv_{prefix}', (snv_windowed or {}).get(prefix)))
 
     row.update(anchored_columns('sv', sv))
     row['max_af'] = getattr(args, 'max_af', '') if rare is not None else ''
@@ -1378,6 +1456,16 @@ def write_bed(path, intervals, annotation):
             print(chrom, start, end, annotation, sep='\t', file=out)
 
 
+def write_excursions(path, excursions):
+    with open(path, 'w') as out:
+        # the block is not decoration: stretches alternate wrong/correct only
+        # *within* a block, and a caller with no block column sees consecutive
+        # same-kind rows across a boundary and reads it as a bug
+        print('#chrom', 'start', 'end', 'n_variants', 'wrong', 'block', sep='\t', file=out)
+        for chrom, start, end, n, bad, blk in sorted(excursions or []):
+            print(chrom, start, end, n, bad, blk, sep='\t', file=out)
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1406,16 +1494,26 @@ def main(argv):
                              '(default: %(default)s)')
     parser.add_argument('--switch_error_bed',
                         help='Write within-block switch error intervals to this BED file')
+    parser.add_argument('--snv_switch_error_bed',
+                        help='Write within-block switch error intervals of the SNV-only '
+                             'comparison to this BED file')
     parser.add_argument('--excursion_bed',
                         help='Write every within-block stretch between switch errors to this '
                              'BED file, as chrom/start/end/variant count/wrong. A block with '
                              'N switches holds N+1 stretches, alternating; the ones flagged '
                              'wrong are the minority side, and their sizes sum to the '
                              'block-wise Hamming distance')
+    parser.add_argument('--snv_excursion_bed',
+                        help='The same as --excursion_bed for the SNV-only comparison: '
+                             'stretches between the within-block switches of '
+                             '--snv_switch_error_bed, counting SNVs only')
     parser.add_argument('--junction_error_bed',
                         help='Write misoriented block junctions to this BED file')
     parser.add_argument('--new_connection_bed',
                         help='Write misoriented new connections to this BED file')
+    parser.add_argument('--snv_new_connection_bed',
+                        help='Write misoriented new connections of the SNV-only comparison to '
+                             'this BED file')
     parser.add_argument('--sv_error_bed',
                         help='Write SV-to-anchor connections that disagree to this BED file')
     parser.add_argument('--evaluate_sv', action='store_true', default=False,
@@ -1477,18 +1575,29 @@ def main(argv):
     junctions = evaluate_junctions(overlapping_sites, target, gt)
     # both together: every consecutive pair of comparable variants on a chromosome
     chromosome_wide = evaluate_phasing(overlapping_sites, target, gt, ignore_phase_blocks=True)
+    # The same two with every non-SNV dropped from the comparison (whatshap compare
+    # --only-snvs), so tools that differ in how many indels they phase compare
+    # fairly.  Non-SNVs are covered separately by --evaluate_sv, anchored on SNPs.
+    snvs = snv_sites(overlapping_sites, target, gt)
+    snv_within = evaluate_phasing(snvs, target, gt)
+    snv_chrwide = evaluate_phasing(snvs, target, gt, ignore_phase_blocks=True)
     # the block-length-independent counterpart of the block-wise Hamming distance
     sizes = {'winbp': args.hamming_window, 'winvar': args.hamming_window_variants}
     windowed = {prefix: evaluate_windowed_hamming(overlapping_sites, target, gt,
                                                   sizes[prefix], unit)
                 for prefix, unit, _ in WINDOW_SECTIONS if sizes[prefix] > 0}
+    # the same windows over SNVs only (winvar then counts consecutive SNVs)
+    snv_windowed = {prefix: evaluate_windowed_hamming(snvs, target, gt, sizes[prefix], unit)
+                    for prefix, unit, _ in WINDOW_SECTIONS if sizes[prefix] > 0}
 
-    new_connections = None
+    new_connections = snv_new_connections = None
     if args.baseline_vcf:
         # only the joins the target added on top of the baseline
         baseline = load_phasing(args.baseline_vcf, **load_kwargs)
         baseline_of = baseline_block_map(target, baseline, match=args.match)
         new_connections = evaluate_new_junctions(overlapping_sites, target, gt, baseline_of)
+        # every join scored between the nearest SNVs either side of it
+        snv_new_connections = evaluate_new_junctions(snvs, target, gt, baseline_of)
 
     sv = None
     if args.evaluate_sv:
@@ -1506,29 +1615,34 @@ def main(argv):
         genes = evaluate_genes(overlapping_sites, target, gt, exons)
 
     report(target, gt, overlapping_sites, within, junctions, chromosome_wide,
-           new_connections, sv, genes, windowed=windowed, rare=rare, rare_sv=rare_sv)
+           new_connections, sv, genes, windowed=windowed, rare=rare, rare_sv=rare_sv,
+           snv_within=snv_within, snv_chrwide=snv_chrwide,
+           snv_new_connections=snv_new_connections, snv_windowed=snv_windowed)
 
     if args.summary_tsv:
         write_summary_tsv(args.summary_tsv,
                           collect_summary(args, target, gt, overlapping_sites, within, junctions,
                                           chromosome_wide, new_connections, sv, genes, windowed,
-                                          rare, rare_sv))
+                                          rare, rare_sv, snv_within=snv_within,
+                                          snv_chrwide=snv_chrwide,
+                                          snv_new_connections=snv_new_connections,
+                                          snv_windowed=snv_windowed))
 
     if args.switch_error_bed:
         write_bed(args.switch_error_bed, within.switch_positions, 'switch')
+    if args.snv_switch_error_bed:
+        write_bed(args.snv_switch_error_bed, snv_within.switch_positions, 'snv_switch')
     if args.excursion_bed:
-        with open(args.excursion_bed, 'w') as out:
-            # the block is not decoration: stretches alternate wrong/correct only
-            # *within* a block, and a caller with no block column sees consecutive
-            # same-kind rows across a boundary and reads it as a bug
-            print('#chrom', 'start', 'end', 'n_variants', 'wrong', 'block',
-                  sep='\t', file=out)
-            for chrom, start, end, n, bad, blk in sorted(within.excursions or []):
-                print(chrom, start, end, n, bad, blk, sep='\t', file=out)
+        write_excursions(args.excursion_bed, within.excursions)
+    if args.snv_excursion_bed:
+        write_excursions(args.snv_excursion_bed, snv_within.excursions)
     if args.junction_error_bed:
         write_bed(args.junction_error_bed, junctions.positions, 'junction')
     if args.new_connection_bed and new_connections is not None:
         write_bed(args.new_connection_bed, new_connections.positions, 'new_connection')
+    if args.snv_new_connection_bed and snv_new_connections is not None:
+        write_bed(args.snv_new_connection_bed, snv_new_connections.positions,
+                  'snv_new_connection')
     if args.sv_error_bed and sv is not None:
         write_bed(args.sv_error_bed, sv.positions, 'sv_connection')
     if args.rare_error_bed and rare is not None:
