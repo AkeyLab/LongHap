@@ -29,6 +29,7 @@ pip install -e ".[test]"
 | `test_edge_cases.py` | Degenerate inputs and output plumbing |
 | `test_methylation.py` | The methylation-assisted path |
 | `test_cli_and_caching.py` | `main()` via subprocess, and the intermediate-file cache |
+| `test_ont_fallback.py` | The ONT single-base SNV fallback for variants without enough 3-mer evidence, including split reads |
 
 ## Writing a test
 

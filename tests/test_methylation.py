@@ -223,3 +223,80 @@ def test_methylation_with_no_informative_sites_is_a_no_op(
     bed = write_methylation_bed([(p, 4, 95.0) for p in sites])
     got = run_longhap(locus, write=False, methylation_calls_f=bed).transition_matrix
     assert np.allclose(got, baseline)
+
+
+# --- FORMAT/MP and FORMAT/NMP: which variants were phased via methylation -----
+
+INT_MISSING = -2147483648
+
+
+def _joined_locus(make_locus, write_bam, write_methylation_bed, methylate=True, name='m6.bam'):
+    holder = {}
+
+    def build(seq):
+        holder['seq'] = seq
+        return alternating_snvs(seq, POSITIONS, '010101')
+
+    locus = make_locus(build, length=3200, read_specs=[])
+    specs, sites = build_reads(holder['seq'], methylate=methylate)
+    locus.bam_path = write_bam(holder['seq'], specs, locus.variants, name=name)
+    bed = write_methylation_bed([(p, 24, 50.0) for p in sites])
+    return locus, bed
+
+
+def _read_meth_tags(path):
+    """[(pos, ps, mp, nmp)] with missing values as None."""
+    from cyvcf2 import VCF
+
+    def val(v, tag):
+        x = int(v.format(tag)[0][0])
+        return None if x == INT_MISSING else x
+    return [(v.POS, val(v, 'PS'), val(v, 'MP'), val(v, 'NMP')) for v in VCF(path)]
+
+
+def test_methylation_tags_are_declared_in_the_header(
+        make_locus, run_longhap, write_bam, write_methylation_bed):
+    from cyvcf2 import VCF
+    locus, bed = _joined_locus(make_locus, write_bam, write_methylation_bed)
+    lh = run_longhap(locus, methylation_calls_f=bed)
+    vcf = VCF(lh.output_vcf)
+    fmt = {h['ID']: h for h in vcf.header_iter() if h['HeaderType'] == 'FORMAT'}
+    for tag in ('MP', 'NMP'):
+        assert tag in fmt, f'FORMAT/{tag} missing from header'
+        assert fmt[tag]['Number'] == '1' and fmt[tag]['Type'] == 'Integer'
+
+
+def test_methylation_junction_is_tagged_on_the_first_variant_after_it(
+        make_locus, run_longhap, write_bam, write_methylation_bed):
+    locus, bed = _joined_locus(make_locus, write_bam, write_methylation_bed)
+    lh = run_longhap(locus, methylation_calls_f=bed)
+    recs = _read_meth_tags(lh.output_vcf)
+    assert len({ps for _, ps, _, _ in recs}) == 1, recs
+    # exactly one methylation junction: between the last LEFT and the first RIGHT variant
+    assert [pos for pos, _, mp, _ in recs if mp == 1] == [RIGHT[0]], recs
+    # NMP counts methylation junctions from the block start: 0 on the left cluster, 1 on the right
+    assert [nmp for _, _, _, nmp in recs] == [0] * len(LEFT) + [1] * len(RIGHT), recs
+
+
+def test_no_methylation_tags_without_methylation_input(
+        make_locus, run_longhap, write_bam, write_methylation_bed):
+    locus, _ = _joined_locus(make_locus, write_bam, write_methylation_bed, methylate=False, name='m7.bam')
+    lh = run_longhap(locus)
+    recs = _read_meth_tags(lh.output_vcf)
+    assert all(mp in (0, None) and nmp in (0, None) for _, _, mp, nmp in recs), recs
+
+
+def test_methylation_tags_survive_cached_transition_matrices(
+        make_locus, run_longhap, write_bam, write_methylation_bed, tmp_path):
+    locus, bed = _joined_locus(make_locus, write_bam, write_methylation_bed, name='m8.bam')
+    cache = dict(output_transition_matrix=str(tmp_path / 'tm.npz'),
+                 output_read_states=str(tmp_path / 'rs.json'),
+                 output_variant_read_mapping=str(tmp_path / 'vrm.json'),
+                 output_unphaseable_variants=str(tmp_path / 'unph.npz'),
+                 output_allele_coverage=str(tmp_path / 'cov.npz'),
+                 output_transition_matrix_meth=str(tmp_path / 'tm_meth.npz'))
+    lh = run_longhap(locus, methylation_calls_f=bed, **cache)
+    fresh = _read_meth_tags(lh.output_vcf)
+    assert (tmp_path / 'tm_meth.npz').exists()
+    lh = run_longhap(locus, methylation_calls_f=bed, **cache)
+    assert _read_meth_tags(lh.output_vcf) == fresh
