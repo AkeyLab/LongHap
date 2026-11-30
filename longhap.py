@@ -2043,24 +2043,20 @@ class LongHap:
 
     def write_haplotype_blocks(self):
         """
-        Write haplotype block boundaries
+        Write haplotype block boundaries. Each block runs from its first to its last phased variant, matching the PS
+        sets in the phased VCF. The start must come from the phased haplotypes, not the transition matrix: variants
+        marked unphaseable (e.g. in connect_phase_blocks) can keep informative transitions, which previously pulled
+        block starts upstream onto unphased variants.
         """
-        start = 0
-        haplotype_blocks = open(self.output_blocks, 'w')
-        n = self.transition_matrix.shape[-1]
-        while start < n and np.allclose(self.transition_matrix[:, :, start], 0.5):
-            start += 1
-        if start >= n:
-            haplotype_blocks.close()
-            return
-        for end in self.block_ends:
-            haplotype_blocks.write(f'{self.chrom}\t{self.idx_variant_mapping[start]["POS"]}\t'
-                                   f'{self.idx_variant_mapping[end]["POS"]}\n')
-            start = end + 1
-            while start < self.transition_matrix.shape[-1] and np.allclose(self.transition_matrix[:, :, start], 0.5):
-                start += 1
-
-        haplotype_blocks.close()
+        phased = np.flatnonzero(self.haplotypes[0, :] != -1)
+        with open(self.output_blocks, 'w') as haplotype_blocks:
+            prev_end = -1
+            for end in self.block_ends:
+                # first phased variant after the previous block's end
+                start = phased[np.searchsorted(phased, prev_end, side='right')]
+                haplotype_blocks.write(f'{self.chrom}\t{self.idx_variant_mapping[start]["POS"]}\t'
+                                       f'{self.idx_variant_mapping[end]["POS"]}\n')
+                prev_end = end
 
     def get_methylation_based_haplotag(self, read_name, meth_hap):
         """
