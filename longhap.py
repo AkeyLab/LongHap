@@ -34,7 +34,7 @@ class LongHap:
                  use_supplementary=False, supplementary_distance=100000,
                  min_meth_difference=0.0,
                  # flank_snv=33, flank_indel=100,
-                 seqtech='pacbio', ont_snv_fallback=True):
+                 seqtech='pacbio', ont_snv_fallback=True, use_lbp=True):
         self.chrom = chrom
         self.snvs_only = snvs_only
         self.multiallelics = multiallelics
@@ -73,6 +73,9 @@ class LongHap:
         # ONT only: single-base SNV calls for variants that the 3-mer calls leave unphaseable
         self.ont_snv_fallback = ont_snv_fallback
         self._fallback_state = None
+        # re-estimate transitions around INDELs/SVs and low-support variants with loopy belief propagation;
+        # disabling it keeps the raw adjacent-pair transitions (ablation)
+        self.use_lbp = use_lbp
 
         for attr in ('output_transition_matrix', 'output_transition_matrix_meth',
                      'output_allele_coverage', 'output_unphaseable_variants'):
@@ -158,8 +161,11 @@ class LongHap:
             logging.info('Inferring transition matrix from variant data')
             self.create_directed_graph_of_heterozygous_variants_from_reads()
 
-            logging.info('Rephasing complex variants and variants with low MAC')
-            self.rephase_difficult_variants()
+            if self.use_lbp:
+                logging.info('Rephasing complex variants and variants with low MAC')
+                self.rephase_difficult_variants()
+            else:
+                logging.info('Skipping loopy belief propagation for complex and low-support variants (--no_lbp)')
 
             for i in range(self.transition_matrix.shape[2]):
                 self.transition_matrix[:, :, i] = self.mirror_transition(self.transition_matrix[:, :, i],
@@ -2330,6 +2336,7 @@ def read_phasing(args):
                       sample=args.sample, llr_thresh=args.llr_thresh, error_rate=args.error_rate,
                       max_meth_distance=args.max_meth_distance,
                       ont_snv_fallback=not args.no_ont_snv_fallback,
+                      use_lbp=not args.no_lbp,
                       # flank_snv=flank_snv, flank_indel=flank_indel,
                       )
     if longhap.num_variants > 0:
@@ -2359,6 +2366,10 @@ def main(argv=None):
     parser.add_argument('--no_ont_snv_fallback', default=False, action='store_true',
                         help='ONT only: phase SNVs from 3-mer matches alone. By default a variant whose 3-mer '
                              'evidence fails the strand filter is retried with single-base matches [use fallback]')
+    parser.add_argument('--no_lbp', default=False, action='store_true',
+                        help='Do not re-estimate transitions around INDELs, SVs and low-support variants with loopy '
+                             'belief propagation; use the adjacent-pair transitions only. Intended for ablation '
+                             'analyses [use loopy belief propagation]')
     parser.add_argument('--max_allele_length', default=50000, type=int,
                         help='Maximum length of alleles to consider for phasing in bp [50000]',)
     parser.add_argument('--min_allele_count',

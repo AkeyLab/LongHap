@@ -51,7 +51,14 @@ rule all:
                variant_type=['snps', 'snps_indels'], phasing_method=phasing_methods, chrom=autosomes,
                aligner=aligner,seq_tech=seq_tech, sites=['all_sites', 'shared_sites']),
         expand(base_results_dir + "HG002/alignments/{seq_tech}_reads_to_hs1.{aligner}.methylation.combined.bed.gz",
-               seq_tech=seq_tech, aligner=aligner)
+               seq_tech=seq_tech, aligner=aligner),
+        # LBP ablation (see rule ablation_lbp): all sites only, never part of the shared-site benchmark
+        expand(base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp_phased.evaluation.all_sites.custom.tab",
+               aligner=aligner, seq_tech=seq_tech, chrom=autosomes),
+        expand(base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp_phased.stats.tsv",
+               aligner=aligner, seq_tech=seq_tech, chrom=autosomes),
+        expand(base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp_phased.stats_complex_variants.tsv",
+               aligner=aligner, seq_tech=seq_tech, chrom=autosomes)
 
 
 rule download_reference_genome:
@@ -612,6 +619,55 @@ rule run_longhap_phase_indels:
         "--output_read_states {output.read_states} --output_allele_coverage {output.allele_coverage} " 
         "--output_variant_read_mapping {output.variant_read_mapping} "
         "--output_unphaseable_variants {output.unphaseable_variants} {params.options} --force"
+
+# Ablation: sequence-only LongHap without loopy belief propagation (reviewer 2, comment 3). A separate analysis:
+# deliberately not part of phasing_methods, so the shared-site intersection used for all manuscript benchmarks is
+# unchanged, and evaluated on all sites only (no shared-sites rule accepts longhap_nolbp). Run with
+# `snakemake ablation_lbp`.
+rule run_longhap_nolbp_phase_indels:
+    input:
+        vcf=base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.chr{chrom}.filtered_snps_indels.vcf.gz",
+        tbi=base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.chr{chrom}.filtered_snps_indels.vcf.gz.tbi",
+        bam=base_results_dir + "HG002/alignments/{seq_tech}_reads_to_hs1.{aligner}.bam",
+        ref=ref_dir + reference_genome_url.split('/')[-1].replace('.fa.gz', ".upper.fa")
+    output:
+        vcf=base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp_phased.vcf.gz",
+        blocks=base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp_blocks.bed",
+        npz=base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp_transition_mat.npz",
+        read_states=base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp_read_states.json",
+        variant_read_mapping=base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp_variant_read_mapping.json",
+        unphaseable_variants=base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp_unphaseable_variants.npz",
+        allele_coverage=base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp_allele_coverage.npz"
+    conda:
+        "envs/longhap.yaml"
+    params:
+        chrom="chr{chrom}",
+        options=get_longhap_options,
+        longhap_path=longhap_path
+    wildcard_constraints:
+        aligner=aligner,
+        seq_tech="|".join(seq_tech)
+    threads: 1
+    resources:
+        runtime=30,
+        mem_mb=16 * 1024
+    benchmark: base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp.benchmark"
+    shell:
+        "{params.longhap_path} --vcf {input.vcf} -b {input.bam} -c {params.chrom} -r {input.ref} "
+        "-o {output.vcf} --output_blocks {output.blocks} --output_transition_matrix {output.npz} "
+        "--output_read_states {output.read_states} --output_allele_coverage {output.allele_coverage} "
+        "--output_variant_read_mapping {output.variant_read_mapping} "
+        "--output_unphaseable_variants {output.unphaseable_variants} {params.options} --no_lbp --force"
+
+rule ablation_lbp:
+    input:
+        # all sites only: the ablation is evaluated on each run's own phased sites, never on the shared-site set
+        expand(base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.{phasing_method}_phased.evaluation.all_sites.custom.tab",
+               aligner=aligner, seq_tech=seq_tech, chrom=autosomes, phasing_method=['longhap', 'longhap_nolbp']),
+        expand(base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.{phasing_method}_phased.stats.tsv",
+               aligner=aligner, seq_tech=seq_tech, chrom=autosomes, phasing_method=['longhap', 'longhap_nolbp']),
+        expand(base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.{phasing_method}_phased.stats_complex_variants.tsv",
+               aligner=aligner, seq_tech=seq_tech, chrom=autosomes, phasing_method=['longhap', 'longhap_nolbp'])
 
 rule run_haplomaker:
     input:
@@ -1237,7 +1293,7 @@ rule eval_ph_cm:
     wildcard_constraints:
         aligner=aligner,
         seq_tech="|".join(seq_tech),
-        phasing_method='whatshap|longhap|longphase|hapcut2|haplomaker'
+        phasing_method='whatshap|longhap|longhap_nolbp|longphase|hapcut2|haplomaker'
     resources:
         mem_mb=2 * 1024,
         runtime=5
