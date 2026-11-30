@@ -2354,7 +2354,7 @@ def main(argv=None):
     parser.add_argument('-c', '--chrom', help='Chromosome', required=True)
     parser.add_argument('-m', '--methylation_calls', help='Methylation calls from pileup model',
                         required=False, default=None)
-    parser.add_argument('--snvs_only', help='Whether to phase SNVs only ["False]',
+    parser.add_argument('--snvs_only', help='Whether to phase SNVs only [False]',
                         default=False, action='store_true')
     parser.add_argument('--multiallelics', help='Also phase multiallelic variants or not [False]',
                         default=False, action='store_true')
@@ -2372,7 +2372,8 @@ def main(argv=None):
                         help='How many examples of the minor allele must be present in the reads to consider the '
                                 'variant for methylation phasing [2]', type=int, default=2)
     parser.add_argument('--min_base_quality',
-                        help='Minimum base quality to consider a base for phasing. Only affects SNP phasing. [0]',
+                        help='Bases at or below this quality are ignored. Only affects SNV phasing. '
+                             '0 is recommended for both PacBio and ONT data [0]',
                         type=int, default=0)
     parser.add_argument('--min_mapq', help='Minimum mapping quality to consider a read for phasing [20]',
                         type=int, default=20)

@@ -123,11 +123,15 @@ longhap \
 
 When using ONT data, replace the `--pacbio` flag with `--ont`. When you want to phase SNVs only, add the `--snvs_only` flag. When you want to phase multiallelic variants, add the `--multiallelics` flag.
 
+With `--ont`, LongHap calls SNV alleles from a read by matching the 3-mer centered on the variant, which guards against ONT's context-dependent base-calling errors. Variants whose 3-mer evidence fails the strand filter are then retried by matching the variant base alone. This fallback is on by default (for both ONT and UL-ONT data) and raises the fraction of phased SNVs considerably without changing the switch error rate between the variants that were already phased. Add `--no_ont_snv_fallback` to restore the stricter 3-mer-only behaviour. The flag has no effect on PacBio data.
+
+By default, LongHap only uses primary alignments. Add `--use_supplementary` to also use supplementary alignments, so that a read split across several alignments can link the variants on each piece. `--supplementary_distance` sets the furthest apart, in bp, two variants resolved by different alignments of the same read may be and still be linked [100000]; set it to 0 to remove the limit.
+
 By default, we exclude SVs > 50000 bp. This threshold can be adjusted with the `--max_allele_length` flag.
 
 To exclude variants with very low support for the minor allele, use the `--min_allele_count` and `--min_allele_count_meth` flags. By default, these flags are set to 1 and 2, meaning that at least the minor allele for a variant must be supported by 1 and 2 reads to be considered for phasing and methylation phasing, respectively.
 
-To exclude bases covering heterozygous variants with a base quality below a certain threshold, use the `--min_base_quality` flag. This is particularly useful when phasing SNPs from ONT data, where low base qualities may indicate systematic errors. By default, this flag is 0.
+The `--min_base_quality` flag makes LongHap ignore read bases at heterozygous SNVs whose base quality is at or below the given threshold. We recommend keeping the default of 0 for both PacBio and ONT data.
 
 When phasing a multi-sample VCF, LongHap phases the first sample by default. Use the `--sample` flag to select a different one by name.
 
@@ -139,23 +143,26 @@ The `--max_meth_distance` flag sets how far either side of an ambiguous transiti
 
 To require more support for the minor allele specifically when methylation information is used, set `--min_allele_count_meth` [2]. This is applied on top of `--min_allele_count` and gates whether a methylation-derived transition is written at all.
 
+`--min_meth_difference` sets the minimum difference between the two haplotypes in mean per-read methylation log-likelihood ratio for a CpG site to count as differentially methylated [0, disabled]. Raising it lowers the error rate of the connections methylation makes, but it sharply reduces how many connections are made, which increases the overall error. We recommend leaving it at 0.
+
 #### The complete list of options
 ```
 longhap -h
-usage: longhap [-h] [--version] --vcf VCF -b BAM -r REFERENCE -c CHROM [-m METHYLATION_CALLS] [--snvs_only] [--multiallelics] [--ont] [--pacbio] [--max_allele_length MAX_ALLELE_LENGTH]
-                  [--min_allele_count MIN_ALLELE_COUNT] [--min_allele_count_meth MIN_ALLELE_COUNT_METH] [--min_base_quality MIN_BASE_QUALITY] [--min_mapq MIN_MAPQ] [--sample SAMPLE]
-                  [--llr_thresh LLR_THRESH] [--error_rate ERROR_RATE] [--max_meth_distance MAX_METH_DISTANCE] -o OUTPUT_VCF [--output_bam OUTPUT_BAM]
-                  [--output_read_assignments OUTPUT_READ_ASSIGNMENTS] [--output_blocks OUTPUT_BLOCKS] [--output_transition_matrix OUTPUT_TRANSITION_MATRIX]
-                  [--output_transition_matrix_meth OUTPUT_TRANSITION_MATRIX_METH] [--output_read_states OUTPUT_READ_STATES] [--output_variant_read_mapping OUTPUT_VARIANT_READ_MAPPING]
-                  [--output_allele_coverage OUTPUT_ALLELE_COVERAGE] [--output_unphaseable_variants OUTPUT_UNPHASEABLE_VARIANTS]
+usage: longhap [-h] [--version] --vcf VCF -b BAM -r REFERENCE -c CHROM [-m METHYLATION_CALLS] [--snvs_only] [--multiallelics] [--ont] [--pacbio] [--no_ont_snv_fallback]
+                  [--max_allele_length MAX_ALLELE_LENGTH] [--min_allele_count MIN_ALLELE_COUNT] [--min_allele_count_meth MIN_ALLELE_COUNT_METH] [--min_base_quality MIN_BASE_QUALITY]
+                  [--min_mapq MIN_MAPQ] [--use_supplementary] [--supplementary_distance DIST] [--min_meth_difference D] [--sample SAMPLE] [--llr_thresh LLR_THRESH] [--error_rate ERROR_RATE]
+                  [--max_meth_distance MAX_METH_DISTANCE] -o OUTPUT_VCF [--output_bam OUTPUT_BAM] [--output_read_assignments OUTPUT_READ_ASSIGNMENTS] [--output_blocks OUTPUT_BLOCKS]
+                  [--output_transition_matrix OUTPUT_TRANSITION_MATRIX] [--output_transition_matrix_meth OUTPUT_TRANSITION_MATRIX_METH] [--output_read_states OUTPUT_READ_STATES]
+                  [--output_variant_read_mapping OUTPUT_VARIANT_READ_MAPPING] [--output_allele_coverage OUTPUT_ALLELE_COVERAGE] [--output_unphaseable_variants OUTPUT_UNPHASEABLE_VARIANTS]
                   [--output_differentially_methylated_sites OUTPUT_DIFFERENTIALLY_METHYLATED_SITES] [--use_all_methylated_sites] [--force] [--log LOG] [-v]
 
 options:
   -h, --help            show this help message and exit
+  --version             show program's version number and exit
   --vcf VCF             Input VCF with called variants
   -b BAM, --bam BAM     Sorted alignment bam
   -r REFERENCE, --reference REFERENCE
-                        Reference fasta. Must be indexed with samtools faidx.
+                        Reference fasta. Must be indexed with samtools faidx
   -c CHROM, --chrom CHROM
                         Chromosome
   -m METHYLATION_CALLS, --methylation_calls METHYLATION_CALLS
@@ -164,6 +171,8 @@ options:
   --multiallelics       Also phase multiallelic variants or not [False]
   --ont                 Data is Oxford Nanopore data [False]
   --pacbio              Data is PacBio HiFi data [False]
+  --no_ont_snv_fallback
+                        ONT only: phase SNVs from 3-mer matches alone. By default a variant whose 3-mer evidence fails the strand filter is retried with single-base matches [use fallback]
   --max_allele_length MAX_ALLELE_LENGTH
                         Maximum length of alleles to consider for phasing in bp [50000]
   --min_allele_count MIN_ALLELE_COUNT
@@ -171,8 +180,7 @@ options:
   --min_allele_count_meth MIN_ALLELE_COUNT_METH
                         How many examples of the minor allele must be present in the reads to consider the variant for methylation phasing [2]
   --min_base_quality MIN_BASE_QUALITY
-                        Minimum base quality to consider a base for phasing. Only affects SNP phasing. For HiFi data, all bases should be consider, that is a minimum quality of 0. For ONT data, a threshold of 10 is recommended
-                        [0]
+                        Bases at or below this quality are ignored. Only affects SNV phasing. 0 is recommended for both PacBio and ONT data [0]
   --min_mapq MIN_MAPQ   Minimum mapping quality to consider a read for phasing [20]
   --use_supplementary   Also use supplementary alignments [ignore them]
   --supplementary_distance DIST
@@ -181,7 +189,7 @@ options:
   --min_meth_difference D
                         Minimum difference between the haplotypes in mean per-read methylation log-likelihood ratio for a site to count as
                         differentially methylated. Increasing it reduces the error rate of new connections made but drastically reduces
-                        the number of connections made, increasing overall error.0 disables it [0]
+                        the number of connections made, increasing overall error. 0 disables it [0]
   --sample SAMPLE       Sample to phase in a multi-sample VCF [first sample]
   --llr_thresh LLR_THRESH
                         Log-likelihood ratio threshold for determining methylation states, and read haplotagging [3]
@@ -224,18 +232,21 @@ LongHap outputs a phased VCF file by default. Optionally, it can also output a h
 
 #### Phased VCF 
 
-LongHap stores the phase information in the `GT` field and the phase block coordinates in the `PS` field of the output VCF file. 
+LongHap stores the phase information in the `GT` field and the phase block coordinates in the `PS` field of the output VCF file. Two further `FORMAT` fields record where methylation was used:
 
+- `MP` is 1 if the phase of this variant relative to the previous phased variant in the same block was inferred from methylation, and 0 if it was inferred from sequence.
+- `NMP` is the number of methylation-inferred connections between the first variant of the phase block and this variant.
+
+All three fields are `.` for variants that were not phased. Without `--methylation_calls`, `MP` and `NMP` are always 0. In the excerpt below (from the example data, run with methylation), the variant at 10,950,498 was joined to the block by methylation. The variants after it are connected by sequence again (`MP=0`), while `NMP` keeps counting the one methylation join upstream of them.
 
 ```
 #CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	default
-chr1	13029010	.	A	T	46.8	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL	1|0:46:28:14,14:0.5:12771711:small_model:46,0,56
-chr1	13029690	.	T	C	62.1	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS	1/1:50:28:0,28:1:small_model:62,50,0:.
-chr1	13030093	.	T	TAC	22.8	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL	1|0:22:30:16,13:0.433333:12771711:small_model:22,0,33
-chr1	13030289	.	T	G	61.5	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS	1/1:50:30:0,30:1:small_model:61,49,0:.
-chr1	13030367	.	T	C	46.4	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL	1|0:46:30:16,14:0.466667:12771711:small_model:46,0,58
-chr1	13030751	.	C	CCT	36.9	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL	0|1:36:29:14,15:0.517241:12771711:small_model:36,0,42
-chr1	13030882	.	T	G	46.2	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL	1|0:46:29:15,14:0.482759:12771711:small_model:46,0,57
+chr1	10898434	.	C	G	33.5	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP	1|0:33:27:17,10:0.37037:10777732:small_model:33,0,49:0:0
+chr1	10914346	.	CTT	C	99	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS:MP:NMP	1|0:39:32:2,15:0.46875:deepvariant:99,79,67:10777732:0:0
+chr1	10950235	.	T	G	55.8	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS:MP:NMP	1/1:49:43:0,43:1:small_model:55,50,0:.:.:.
+chr1	10950498	.	C	T	45.9	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP	0|1:46:42:26,16:0.380952:10777732:small_model:45,0,65:1:1
+chr1	10951464	.	G	A	45.3	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP	1|0:44:42:16,26:0.619048:10777732:small_model:45,0,49:0:1
+chr1	10956398	.	AACAC	A	99	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS:MP:NMP	0|1:52:35:2,16:0.457143:deepvariant:99,52,75:10777732:0:1
 ```
 
 #### Additional outputs
