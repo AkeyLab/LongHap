@@ -2430,8 +2430,8 @@ def main(argv=None):
                         help='If provided read names covering a specific variant will be saved to this file as json.'
                              ' Allows faster re-runs. ')
     parser.add_argument('--output_allele_coverage', required=False, default=None,
-                        help='If provided allele coverage will be saved to this file as npy (.npy). '
-                             'Sites with one allele absent from reads bill be ignored. Allows faster re-runs.')
+                        help='If provided allele coverage will be saved to this file as npz (.npz). '
+                             'Sites with one allele absent from reads will be ignored. Allows faster re-runs.')
     parser.add_argument('--output_unphaseable_variants', required=False, default=None,
                         help='If provided unphaseable variants will be saved to this file as npz. '
                              'Allows faster re-runs.')
