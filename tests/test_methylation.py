@@ -300,3 +300,88 @@ def test_methylation_tags_survive_cached_transition_matrices(
     assert (tmp_path / 'tm_meth.npz').exists()
     lh = run_longhap(locus, methylation_calls_f=bed, **cache)
     assert _read_meth_tags(lh.output_vcf) == fresh
+
+
+# --- FORMAT/TP: probability of each phase step ----------------------------------
+
+def _read_tp(path):
+    """[(pos, ps, mp, tp)] with missing values as None."""
+    from cyvcf2 import VCF
+    out = []
+    for v in VCF(path):
+        ps = int(v.format('PS')[0][0])
+        mp = int(v.format('MP')[0][0])
+        tp = float(v.format('TP')[0][0])
+        out.append((v.POS, None if ps == INT_MISSING else ps, None if mp == INT_MISSING else mp,
+                    None if np.isnan(tp) else tp))
+    return out
+
+
+def test_transition_probability_is_declared_in_the_header(
+        make_locus, run_longhap, write_bam, write_methylation_bed):
+    from cyvcf2 import VCF
+    locus, bed = _joined_locus(make_locus, write_bam, write_methylation_bed, name='tp1.bam')
+    lh = run_longhap(locus, methylation_calls_f=bed)
+    vcf = VCF(lh.output_vcf)  # header records point into the reader, so it must outlive them
+    fmt = {h['ID']: h for h in vcf.header_iter() if h['HeaderType'] == 'FORMAT'}
+    assert fmt['TP']['Number'] == '1' and fmt['TP']['Type'] == 'Float'
+
+
+def test_transition_probability_is_missing_only_at_block_starts(
+        make_locus, run_longhap, write_bam, write_methylation_bed):
+    locus, bed = _joined_locus(make_locus, write_bam, write_methylation_bed, methylate=False, name='tp2.bam')
+    lh = run_longhap(locus)
+    recs = _read_tp(lh.output_vcf)
+    # no methylation: two blocks, one per cluster
+    first_of_block, seen = set(), set()
+    for pos, ps, _, _ in recs:
+        if ps is not None and ps not in seen:
+            seen.add(ps)
+            first_of_block.add(pos)
+    assert len(seen) == 2, recs
+    for pos, ps, _, tp in recs:
+        if pos in first_of_block or ps is None:
+            assert tp is None, (pos, recs)
+        else:
+            assert 0.5 < tp <= 1.0, (pos, recs)
+
+
+def test_transition_probability_covers_the_methylation_junction(
+        make_locus, run_longhap, write_bam, write_methylation_bed):
+    locus, bed = _joined_locus(make_locus, write_bam, write_methylation_bed, name='tp3.bam')
+    lh = run_longhap(locus, methylation_calls_f=bed)
+    recs = _read_tp(lh.output_vcf)
+    assert len({ps for _, ps, _, _ in recs}) == 1, recs
+    assert recs[0][3] is None, recs
+    junction = [tp for pos, _, mp, tp in recs if mp == 1]
+    assert len(junction) == 1 and 0.5 < junction[0] <= 1.0, recs
+    # every other step inside the block is read-backed and has a probability too
+    assert all(tp is not None for _, _, _, tp in recs[1:]), recs
+
+
+def test_transition_probability_matches_the_chosen_step(
+        make_locus, run_longhap, write_bam, write_methylation_bed):
+    """TP is the final transition matrix's entry for the orientation the path took."""
+    locus, bed = _joined_locus(make_locus, write_bam, write_methylation_bed, name='tp4.bam')
+    lh = run_longhap(locus, methylation_calls_f=bed)
+    tm = lh.transition_matrix / lh.transition_matrix.sum(axis=1, keepdims=True)
+    hap = lh.haplotypes[0]
+    recs = _read_tp(lh.output_vcf)
+    phased = [i for i in range(len(recs)) if hap[i] >= 0]
+    for prev, cur in zip(phased, phased[1:]):
+        expected = tm[int(hap[prev]), int(hap[cur]), prev]
+        assert recs[cur][3] == pytest.approx(expected, rel=1e-5), (cur, recs)
+
+
+def test_transition_probability_survives_cached_transition_matrices(
+        make_locus, run_longhap, write_bam, write_methylation_bed, tmp_path):
+    locus, bed = _joined_locus(make_locus, write_bam, write_methylation_bed, name='tp5.bam')
+    cache = dict(output_transition_matrix=str(tmp_path / 'tm.npz'),
+                 output_read_states=str(tmp_path / 'rs.json'),
+                 output_variant_read_mapping=str(tmp_path / 'vrm.json'),
+                 output_unphaseable_variants=str(tmp_path / 'unph.npz'),
+                 output_allele_coverage=str(tmp_path / 'cov.npz'),
+                 output_transition_matrix_meth=str(tmp_path / 'tm_meth.npz'))
+    fresh = _read_tp(run_longhap(locus, methylation_calls_f=bed, **cache).output_vcf)
+    cached = _read_tp(run_longhap(locus, methylation_calls_f=bed, **cache).output_vcf)
+    assert cached == fresh

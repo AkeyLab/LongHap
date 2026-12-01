@@ -131,6 +131,9 @@ class LongHap:
         # meth_transitions[i]: the transition leaving variant i (towards the next phaseable variant) was uninformative
         # from read data and was filled in from methylation data
         self.meth_transitions = np.zeros(self.transition_matrix.shape[2], dtype=bool)
+        # link_prob[i]: probability of the phase step from the previous phased variant in the block into variant i,
+        # as the final transition matrix gives it for the orientation the Viterbi chose; NaN where no step enters i
+        self.link_prob = np.full(self.transition_matrix.shape[2] + 1, np.nan)
 
     def infer_variant_transitions(self):
         """
@@ -1936,6 +1939,10 @@ class LongHap:
         # initial probabilities
         delta[:, 0] = np.log([0.5, 0.5])
         phi[:, 0] = [0, 1]
+        # probabilities, kept to report the chosen step at each link once the path is known
+        step_matrix = transition_matrix / transition_matrix.sum(axis=1, keepdims=True)
+        # is_link[l]: the step from position l - 1 into l lies inside a block (i.e. l does not start one)
+        is_link = np.zeros(transition_matrix.shape[2] + 1, dtype=bool)
         transition_matrix = np.log(np.where(transition_matrix == 0, 1e-20, transition_matrix))
         l = 0
         if delta.shape[1] > 1:
@@ -1956,6 +1963,7 @@ class LongHap:
                     phi[:, l] = [0, 1]
                     continue
 
+                is_link[l] = True
                 # calculate path probabilities
                 delta[0, l] = np.max(delta[:, l - 1] + transition_matrix[0, :, l - 1])
                 delta[1, l] = np.max(delta[:, l - 1] + transition_matrix[1, :, l - 1])
@@ -1971,6 +1979,11 @@ class LongHap:
         hap_0 = hap.copy()
         hap_1 = np.where(hap_0 == 0, 1, 0)
         hap_1 = np.where(hap_0 == -1, -1, hap_1)
+
+        # probability of each step the path takes; a step touching a variant left unphased (a single-variant block)
+        # is not a link either
+        steps = np.flatnonzero(is_link[1:] & (hap[:-1] >= 0) & (hap[1:] >= 0)) + 1
+        self.link_prob[self.phaseable[steps]] = step_matrix[hap[steps - 1], hap[steps], steps - 1]
 
         # add delta's for phaseable variants
         self.delta[:, self.phaseable] = delta
@@ -1992,6 +2005,12 @@ class LongHap:
                                   "the phase block and this variant")):
             if not vcf.contains(tag):
                 vcf.add_format_to_header({'ID': tag, "Number": 1, 'Type': "Integer", "Description": desc})
+        if not vcf.contains('TP'):
+            vcf.add_format_to_header({'ID': 'TP', "Number": 1, 'Type': "Float",
+                                      "Description": "Transition probability: probability of the phase of this "
+                                                     "variant relative to the previous phased variant in the same "
+                                                     "phase block as used by the phasing. Missing for the first "
+                                                     "variant of a block"})
         # initialize phased VCF
         vcf_phased = Writer(self.output_vcf, vcf, 'wz')
         v_idx = 0
@@ -2014,6 +2033,7 @@ class LongHap:
                 v.set_format("PS", np.array([np.nan]))
                 v.set_format("MP", np.array([np.nan]))
                 v.set_format("NMP", np.array([np.nan]))
+                v.set_format("TP", np.array([np.nan], dtype=np.float32))
                 vcf_phased.write_record(v)
             else:
                 if self.haplotypes[0, v_idx] == -1:
@@ -2023,6 +2043,7 @@ class LongHap:
                     v.set_format("PS", np.array([np.nan]))
                     v.set_format("MP", np.array([np.nan]))
                     v.set_format("NMP", np.array([np.nan]))
+                    v.set_format("TP", np.array([np.nan], dtype=np.float32))
                     vcf_phased.write_record(v)
                 else:
                     # increment phase set ID
@@ -2040,6 +2061,9 @@ class LongHap:
                     n_meth += meth_link
                     v.set_format("MP", np.array([int(meth_link)]))
                     v.set_format("NMP", np.array([n_meth]))
+                    # the first variant of a block has no incoming step, so its TP is missing rather than 1
+                    tp = self.link_prob[v_idx] if prev_phased_idx is not None else np.nan
+                    v.set_format("TP", np.array([tp], dtype=np.float32))
                     prev_phased_idx = v_idx
                     gt = [self.idx_variant_mapping[v_idx]['gt'][i] for i in self.haplotypes[:, v_idx]]
                     gt.append(True)

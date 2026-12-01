@@ -236,21 +236,24 @@ LongHap outputs a phased VCF file by default. Optionally, it can also output a h
 
 #### Phased VCF 
 
-LongHap stores the phase information in the `GT` field and the phase block coordinates in the `PS` field of the output VCF file. Two further `FORMAT` fields record where methylation was used:
+LongHap stores the phase information in the `GT` field and the phase block coordinates in the `PS` field of the output VCF file. Three further `FORMAT` fields describe how each variant was connected to the previous phased variant in the same block. That variant is not necessarily the adjacent heterozygous variant: variants LongHap could not phase are skipped.
 
 - `MP` is 1 if the phase of this variant relative to the previous phased variant in the same block was inferred from methylation, and 0 if it was inferred from sequence.
 - `NMP` is the number of methylation-inferred connections between the first variant of the phase block and this variant.
+- `TP` is the transition probability of that connection: the entry of the row-normalized transition matrix for the two haplotype states the Viterbi path chose. Because the transition matrices are symmetric, this is the larger of the probabilities of keeping and switching phase, so it lies between 0.5 and 1. It is the probability LongHap used to phase the variant, whether the connection came from sequence or from methylation. It is not a calibrated error probability. In particular, a connection supported by a few unanimous reads gets a `TP` close to 1, just like one supported by many.
 
-All three fields are `.` for variants that were not phased. Without `--methylation_calls`, `MP` and `NMP` are always 0. In the excerpt below (from the example data, run with methylation), the variant at 10,950,498 was joined to the block by methylation. The variants after it are connected by sequence again (`MP=0`), while `NMP` keeps counting the one methylation join upstream of them.
+All four fields are `.` for variants that were not phased. `TP` is also `.` for the first variant of each phase block, which has no previous variant to connect to. Without `--methylation_calls`, `MP` and `NMP` are always 0. In the excerpt below (from the example data, run with methylation), the block starts at 10,777,732, so that variant has no `TP`. The variant at 10,950,498 was joined to the block by methylation, with a transition probability of 0.70. The variants after it are connected by sequence again (`MP=0`), while `NMP` keeps counting the one methylation join upstream of them.
 
 ```
 #CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	default
-chr1	10898434	.	C	G	33.5	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP	1|0:33:27:17,10:0.37037:10777732:small_model:33,0,49:0:0
-chr1	10914346	.	CTT	C	99	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS:MP:NMP	1|0:39:32:2,15:0.46875:deepvariant:99,79,67:10777732:0:0
-chr1	10950235	.	T	G	55.8	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS:MP:NMP	1/1:49:43:0,43:1:small_model:55,50,0:.:.:.
-chr1	10950498	.	C	T	45.9	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP	0|1:46:42:26,16:0.380952:10777732:small_model:45,0,65:1:1
-chr1	10951464	.	G	A	45.3	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP	1|0:44:42:16,26:0.619048:10777732:small_model:45,0,49:0:1
-chr1	10956398	.	AACAC	A	99	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS:MP:NMP	0|1:52:35:2,16:0.457143:deepvariant:99,52,75:10777732:0:1
+chr1	10777732	.	T	A	27.2	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP:TP	1|0:27:39:27,12:0.307692:10777732:deepvariant:27,0,38:0:0:.
+...
+chr1	10898434	.	C	G	33.5	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP:TP	1|0:33:27:17,10:0.37037:10777732:small_model:33,0,49:0:0:1
+chr1	10914346	.	CTT	C	99	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS:MP:NMP:TP	1|0:39:32:2,15:0.46875:deepvariant:99,79,67:10777732:0:0:1
+chr1	10950235	.	T	G	55.8	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS:MP:NMP:TP	1/1:49:43:0,43:1:small_model:55,50,0:.:.:.:.
+chr1	10950498	.	C	T	45.9	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP:TP	0|1:46:42:26,16:0.380952:10777732:small_model:45,0,65:1:1:0.698529
+chr1	10951464	.	G	A	45.3	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP:TP	1|0:44:42:16,26:0.619048:10777732:small_model:45,0,49:0:1:1
+chr1	10956398	.	AACAC	A	99	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS:MP:NMP:TP	0|1:52:35:2,16:0.457143:deepvariant:99,52,75:10777732:0:1:0.884911
 ```
 
 #### Additional outputs
