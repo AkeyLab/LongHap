@@ -22,6 +22,9 @@ phasing_methods = ['whatshap', 'whatshap_and_methphaser', 'longhap_meth',
                    "longhap", 'hapcut2', "longphase", "longhap_and_methphaser"]# 'haplomaker',
 
 seq_tech = ['hifi', 'ont_r10.4.1_dorado', 'ul_ont_r10.4.1_dorado']
+# LBP ablation shared-site evaluation (rule eval_ph_cm_lbp_ablation_sh); kept apart from the main results
+lbp_ablation_dir = base_results_dir + "HG002/lbp_ablation/"
+lbp_ablation_methods = phasing_methods + ['longhap_nolbp']
 
 rule all:
     input:
@@ -52,7 +55,10 @@ rule all:
                aligner=aligner,seq_tech=seq_tech, sites=['all_sites', 'shared_sites']),
         expand(base_results_dir + "HG002/alignments/{seq_tech}_reads_to_hs1.{aligner}.methylation.combined.bed.gz",
                seq_tech=seq_tech, aligner=aligner),
-        # LBP ablation (see rule ablation_lbp): all sites only, never part of the shared-site benchmark
+        # LBP ablation, shared sites: separate directory, does not touch the main shared-site benchmark
+        expand(lbp_ablation_dir + "deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.{phasing_method}_phased.evaluation.shared_sites.custom.tab",
+               aligner=aligner, seq_tech=seq_tech, chrom=autosomes, phasing_method=lbp_ablation_methods),
+        # LBP ablation (see rule ablation_lbp): all sites
         expand(base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp_phased.evaluation.all_sites.custom.tab",
                aligner=aligner, seq_tech=seq_tech, chrom=autosomes),
         expand(base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.longhap_nolbp_phased.stats.tsv",
@@ -622,8 +628,8 @@ rule run_longhap_phase_indels:
 
 # Ablation: sequence-only LongHap without loopy belief propagation (reviewer 2, comment 3). A separate analysis:
 # deliberately not part of phasing_methods, so the shared-site intersection used for all manuscript benchmarks is
-# unchanged, and evaluated on all sites only (no shared-sites rule accepts longhap_nolbp). Run with
-# `snakemake ablation_lbp`.
+# unchanged. Evaluated on all sites (in deepvariant/) and on shared sites (in lbp_ablation_dir only; see
+# eval_ph_cm_lbp_ablation_sh). Run with `snakemake ablation_lbp`.
 rule run_longhap_nolbp_phase_indels:
     input:
         vcf=base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.chr{chrom}.filtered_snps_indels.vcf.gz",
@@ -661,13 +667,77 @@ rule run_longhap_nolbp_phase_indels:
 
 rule ablation_lbp:
     input:
-        # all sites only: the ablation is evaluated on each run's own phased sites, never on the shared-site set
+        # all sites: each run's own phased sites
         expand(base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.{phasing_method}_phased.evaluation.all_sites.custom.tab",
                aligner=aligner, seq_tech=seq_tech, chrom=autosomes, phasing_method=['longhap', 'longhap_nolbp']),
         expand(base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.{phasing_method}_phased.stats.tsv",
                aligner=aligner, seq_tech=seq_tech, chrom=autosomes, phasing_method=['longhap', 'longhap_nolbp']),
         expand(base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.{phasing_method}_phased.stats_complex_variants.tsv",
-               aligner=aligner, seq_tech=seq_tech, chrom=autosomes, phasing_method=['longhap', 'longhap_nolbp'])
+               aligner=aligner, seq_tech=seq_tech, chrom=autosomes, phasing_method=['longhap', 'longhap_nolbp']),
+        # shared sites: written to a separate directory so the main shared-site results are never touched
+        expand(lbp_ablation_dir + "deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_snps_indels.{phasing_method}_phased.evaluation.shared_sites.custom.tab",
+               aligner=aligner, seq_tech=seq_tech, chrom=autosomes, phasing_method=lbp_ablation_methods)
+
+# LBP ablation on shared sites. Site set = main shared-site set (intersection of all phasing_methods, unchanged)
+# further intersected with the sites longhap_nolbp phased; every tool in lbp_ablation_methods is scored on these identical
+# sites, so the ablation can be compared against all tools.
+# All outputs go to lbp_ablation_dir; the main *.shared_sites.* files in deepvariant/ are only read, never rewritten.
+rule get_shared_phased_sites_lbp_ablation:
+    input:
+        shared=base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_{variant_type}.shared_phased_sites.bed",
+        nolbp=base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_{variant_type}.longhap_nolbp_phased.phased_sites.tab"
+    output:
+        lbp_ablation_dir + "deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_{variant_type}.shared_phased_sites.bed"
+    wildcard_constraints:
+        aligner=aligner,
+        seq_tech="|".join(seq_tech)
+    resources:
+        mem_mb=2 * 1024,
+        runtime=10
+    shell:
+        "awk 'BEGIN{{OFS=\"\\t\"}} NR==FNR{{k[$1\":\"$2]=1; next}} ($1\":\"$2) in k {{print $1, $2}}' "
+        "{input.nolbp} {input.shared} | sort -k2n > {output}"
+
+def get_lbp_ablation_baseline(wildcards):
+    # same baselines as the main evaluation: newly created joins are scored against the sequence-only run
+    baseline = {'longhap_meth': 'longhap', 'longhap_and_methphaser': 'longhap',
+                'whatshap_and_methphaser': 'whatshap'}.get(wildcards.phasing_method)
+    if baseline is None:
+        return []
+    return base_results_dir + f"HG002/deepvariant/deepvariant_hifi_hs1.{wildcards.aligner}.{wildcards.seq_tech}.chr{wildcards.chrom}.filtered_{wildcards.variant_type}.{baseline}_phased.vcf.gz"
+
+rule eval_ph_cm_lbp_ablation_sh:
+    input:
+        vcf = base_results_dir + "HG002/deepvariant/deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_{variant_type}.{phasing_method}_phased.vcf.gz",
+        gt=ref_dir + gt_variants_url.split('/')[-1],
+        exons = ref_dir + gene_annotations_url.split('/')[-1].replace('.gff3', '.exons.bed').replace('.gz', ''),
+        shared_sites=lbp_ablation_dir + "deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_{variant_type}.shared_phased_sites.bed",
+        baseline=get_lbp_ablation_baseline
+    output:
+        summary=lbp_ablation_dir + "deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_{variant_type}.{phasing_method}_phased.evaluation.shared_sites.custom.tab",
+        genes=lbp_ablation_dir + "deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_{variant_type}.{phasing_method}_phased.evaluation.shared_sites.genes.tsv",
+        bed=lbp_ablation_dir + "deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_{variant_type}.{phasing_method}_phased.switch_errors.shared_sites.custom.bed",
+        junction_error_bed=lbp_ablation_dir + "deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_{variant_type}.{phasing_method}_phased.junction_errors.shared_sites.custom.bed",
+        excursion_bed=lbp_ablation_dir + "deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_{variant_type}.{phasing_method}_phased.excursions.shared_sites.custom.bed",
+        snv_excursion_bed=lbp_ablation_dir + "deepvariant_hifi_hs1.{aligner}.{seq_tech}.chr{chrom}.filtered_{variant_type}.{phasing_method}_phased.snv_excursions.shared_sites.custom.bed"
+    params:
+        chrom='chr{chrom}',
+        options=lambda wildcards: '--evaluate_sv' if wildcards.variant_type == 'snps_indels' else '',
+        baseline=lambda wildcards, input: f"--baseline_vcf <(bcftools norm -m -any {input.baseline} | bcftools view -T <(sort -k2n {input.shared_sites}))" if input.baseline else ''
+    wildcard_constraints:
+        aligner=aligner,
+        seq_tech="|".join(seq_tech),
+        phasing_method='|'.join(lbp_ablation_methods)
+    resources:
+        mem_mb=2 * 1024,
+        runtime=5
+    conda:
+        "envs/longhap.yaml"
+    shell:
+        "./evaluate_phasing.py --vcf <(bcftools norm -m -any {input.vcf} | bcftools view -T <(sort -k2n {input.shared_sites})) "
+        "--gt_vcf <(bcftools norm -r {params.chrom} -m -any {input.gt}) --annotations {input.exons} "
+        "--summary_tsv {output.summary} --gene_tsv {output.genes} --switch_error_bed {output.bed} "
+        "--junction_error_bed {output.junction_error_bed} --excursion_bed {output.excursion_bed} --snv_excursion_bed {output.snv_excursion_bed} {params.baseline} {params.options}"
 
 rule run_haplomaker:
     input:
