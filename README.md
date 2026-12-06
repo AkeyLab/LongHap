@@ -335,12 +335,12 @@ Below we provide the run times for phasing chromosome 1 of HG002 using PacBio Hi
 
 | Data type     | Coverage | Read length N50 | LongHap Mode | Time (hh:mm:ss) | Memory (Gb) |
 |---------------|----------|------------------|--------------|-----------------|-------------|
-| PacBio HiFi   | 38x      | 18 kb           | Sequence only | 00:07:51        | 1.4         |
-| PacBio HiFi   | 38x      | 18 kb           | Sequence + Methylation | 00:06:16        | 15.8        |
-| ONT R10.4.1   | 45x      | 29 kb           | Sequence only | 00:08:19        | 1.7         |
-| ONT R10.4.1   | 45x      | 29 kb           | Sequence + Methylation | 00:16:16        | 23.5        |
-| UL-ONT R10.4.1| 44x      | 111 kb          | Sequence only | 00:17:01        | 1.4         |
-| UL-ONT R10.4.1| 44x      | 111 kb          | Sequence + Methylation | 00:10:37        | 11.5        |
+| PacBio HiFi   | 38x      | 18 kb           | Sequence only | 00:04:16        | 1.4         |
+| PacBio HiFi   | 38x      | 18 kb           | Sequence + Methylation | 00:10:57        | 15.2        |
+| ONT R10.4.1   | 45x      | 29 kb           | Sequence only | 00:10:34        | 1.7         |
+| ONT R10.4.1   | 45x      | 29 kb           | Sequence + Methylation | 00:17:34        | 23.6        |
+| UL-ONT R10.4.1| 44x      | 111 kb          | Sequence only | 00:16:21        | 1.5         |
+| UL-ONT R10.4.1| 44x      | 111 kb          | Sequence + Methylation | 00:21:36        | 9.9        |
 
 ### Citation
 
