@@ -369,7 +369,7 @@ rule merge_snvs_svs:
         "bcftools sort | "
         "bcftools norm -m -any | "
         "bcftools norm -d both | "
-        "bcftools norm -m+ -f {input.ref} |"
+        "bcftools norm -m +any -f {input.ref} |"
         "bcftools sort -Oz -o {output.vcf}; tabix {output.vcf}"
 
 
@@ -426,7 +426,7 @@ rule run_longhap_meth_phase_indels:
         chrom="|".join(autosomes + sex_chromosomes)
     threads: 1
     resources:
-        runtime=30,
+        runtime=60,
         mem_mb=16 * 1024
     benchmark: base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth.benchmark"
     shell:
@@ -464,7 +464,7 @@ rule run_longhap_phase_indels:
         chrom="|".join(autosomes + sex_chromosomes)
     threads: 1
     resources:
-        runtime=30,
+        runtime=60,
         mem_mb=16 * 1024
     benchmark: base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap.benchmark"
     shell:
