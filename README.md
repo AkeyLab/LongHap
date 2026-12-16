@@ -351,6 +351,8 @@ How much methylation helps phasing depends on the individual. Besides HG002, we 
 
 The two methods respond to this weak signal differently. LongHap only connects blocks when the methylation evidence supports it, so it makes few connections in these samples: 93–389 per genome. Its within-block SNV switch error rate therefore rises by only 4–15% over the sequence-only baseline. MethPhaser, applied to the same baseline, makes 3–11 times as many connections (450–1,828 per genome) with similar error rates, and its within-block switch error rate rises by 15–76%. MethPhaser's larger phase block N50 gains in these samples (9.5–16.3% versus 1.5–6.4% for LongHap) therefore come largely from connections that are close to random. Benchmarking on HG002 alone overstates how much methylation improves phasing in other individuals.
 
+![figures/performance_across_individuals.png](figures/performance_across_individuals.png)
+
 The analysis and its data sources are described in [benchmarking/README.md](benchmarking/README.md#population-level-analysis).
 
 
