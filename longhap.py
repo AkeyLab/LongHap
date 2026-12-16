@@ -32,7 +32,7 @@ class LongHap:
                  sample=None, force=False, max_allele_length=50000, min_allele_count=1, min_allele_count_meth=2,
                  min_base_quality=0, min_mapq=20,
                  use_supplementary=False, supplementary_distance=100000,
-                 min_meth_difference=0.0,
+                 min_meth_difference=0.0, dms_llr_thresh=None, read_llr_thresh=None, min_cpg_coverage=10,
                  # flank_snv=33, flank_indel=100,
                  seqtech='pacbio', ont_snv_fallback=True, use_lbp=True):
         self.chrom = chrom
@@ -46,6 +46,10 @@ class LongHap:
         self.max_meth_distance = max_meth_distance
         self.error_rate = error_rate
         self.llr_thresh = llr_thresh
+        # methylation-specific thresholds fall back to llr_thresh when not given
+        self.dms_llr_thresh = llr_thresh if dms_llr_thresh is None else dms_llr_thresh
+        self.read_llr_thresh = llr_thresh if read_llr_thresh is None else read_llr_thresh
+        self.min_cpg_coverage = min_cpg_coverage
         self.output_vcf = output_vcf
         self.output_blocks = output_blocks
         self.output_bam = output_bam
@@ -240,7 +244,7 @@ class LongHap:
                                  'respectively.')
             # get putative differentially methylated sites
             self.methylation_calls = self.methylation_calls[(self.methylation_calls.chrom == self.chrom) &
-                                                            (self.methylation_calls.coverage >= 10) &
+                                                            (self.methylation_calls.coverage >= self.min_cpg_coverage) &
                                                             (self.methylation_calls.ratio > 20) &
                                                             (self.methylation_calls.ratio < 80)]
             logging.info('Complementing variant transition matrix with methylation data')
@@ -1093,18 +1097,18 @@ class LongHap:
 
             # methylated sites must have a  an LLR > 3
             meth_states_hap1 = np.zeros_like(meth_hap1) - 1
-            meth_states_hap1 = np.where(meth_hap1 - unmeth_hap1 > self.llr_thresh, 1, meth_states_hap1)
+            meth_states_hap1 = np.where(meth_hap1 - unmeth_hap1 > self.dms_llr_thresh, 1, meth_states_hap1)
             # unmethylated sites must have  an LLR < -3
-            meth_states_hap1 = np.where(unmeth_hap1 - meth_hap1 > self.llr_thresh, 0, meth_states_hap1)
+            meth_states_hap1 = np.where(unmeth_hap1 - meth_hap1 > self.dms_llr_thresh, 0, meth_states_hap1)
 
             meth_hap2 = methylation_probs[reads_hap2].sum(axis=0)
             unmeth_hap2 = unmethylated_probs[reads_hap2].sum(axis=0)
 
             # methylated sites must have an LLR > 3
             meth_states_hap2 = np.zeros_like(meth_hap2) - 1
-            meth_states_hap2 = np.where(meth_hap2 - unmeth_hap2 > self.llr_thresh, 1, meth_states_hap2)
+            meth_states_hap2 = np.where(meth_hap2 - unmeth_hap2 > self.dms_llr_thresh, 1, meth_states_hap2)
             # unmethylated sites must have an LLR < -3
-            meth_states_hap2 = np.where(unmeth_hap2 - meth_hap2 > self.llr_thresh, 0, meth_states_hap2)
+            meth_states_hap2 = np.where(unmeth_hap2 - meth_hap2 > self.dms_llr_thresh, 0, meth_states_hap2)
 
             # How far apart the two haplotypes actually are, per read.  The LLRs
             # above are sums, so they grow with depth: at 14x a haplotype clears
@@ -1159,10 +1163,10 @@ class LongHap:
                                                                                                 unassigned, diff_meth))
             prev_unassigned = unassigned.copy()
             # assign reads based A > B and A > 0.5
-            reads_hap1 = np.concatenate([reads_hap1, np.array(unassigned)[p_hap1 - p_hap2 > self.llr_thresh]])
-            reads_hap2 = np.concatenate([reads_hap2, np.array(unassigned)[p_hap2 - p_hap1 > self.llr_thresh]])
-            unassigned = np.array(unassigned)[~(p_hap1 - p_hap2 > self.llr_thresh) &
-                                              ~(p_hap2 - p_hap1 > self.llr_thresh)]
+            reads_hap1 = np.concatenate([reads_hap1, np.array(unassigned)[p_hap1 - p_hap2 > self.read_llr_thresh]])
+            reads_hap2 = np.concatenate([reads_hap2, np.array(unassigned)[p_hap2 - p_hap1 > self.read_llr_thresh]])
+            unassigned = np.array(unassigned)[~(p_hap1 - p_hap2 > self.read_llr_thresh) &
+                                              ~(p_hap2 - p_hap1 > self.read_llr_thresh)]
         if last_diff_meth_sites is not None:
             self.differentially_methylated_sites.append(last_diff_meth_sites)
         v_a = self.phaseable[idx_var_a]
@@ -2357,6 +2361,8 @@ def read_phasing(args):
                       use_supplementary=args.use_supplementary,
                       supplementary_distance=args.supplementary_distance,
                       min_meth_difference=args.min_meth_difference,
+                      dms_llr_thresh=args.dms_llr_thresh, read_llr_thresh=args.read_llr_thresh,
+                      min_cpg_coverage=args.min_cpg_coverage,
                       sample=args.sample, llr_thresh=args.llr_thresh, error_rate=args.error_rate,
                       max_meth_distance=args.max_meth_distance,
                       ont_snv_fallback=not args.no_ont_snv_fallback,
@@ -2426,6 +2432,15 @@ def main(argv=None):
                         help='Log-likelihood ratio threshold for ' 'determining methylation states,'
                              ' and read haplotagging [3]',
                         type=float, default=3)
+    parser.add_argument('--dms_llr_thresh', type=float, default=None, metavar='T',
+                        help='Log-likelihood ratio threshold for calling the methylation state of a CpG on each '
+                             'haplotype, which defines differentially methylated sites [--llr_thresh]')
+    parser.add_argument('--read_llr_thresh', type=float, default=None, metavar='T',
+                        help='Log-likelihood ratio threshold for assigning a read not anchored by variants to a '
+                             'haplotype based on its methylation [--llr_thresh]')
+    parser.add_argument('--min_cpg_coverage', type=int, default=10, metavar='N',
+                        help='Minimum read coverage (both haplotypes pooled) for a CpG to be considered as a '
+                             'differentially methylated site [10]')
     parser.add_argument('--error_rate', help='Per-base error rate assumed when '
                                              'haplotagging reads [1e-3]', type=float, default=1e-3)
     parser.add_argument('--max_meth_distance', help='Search window around an uncertain '

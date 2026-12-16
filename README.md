@@ -140,6 +140,21 @@ When phasing a multi-sample VCF, LongHap phases the first sample by default. Use
 
 The `--llr_thresh` flag sets the log-likelihood ratio threshold used for two decisions: whether a CpG site is confidently methylated or unmethylated on a haplotype, and whether a read can be assigned to a haplotype from its methylation pattern or from its allelic states. It defaults to 3, i.e. odds of 1000:1. Raising it makes both decisions more conservative — fewer sites are called differentially methylated and fewer reads are haplotagged, so LongHap connects fewer phase blocks but is more confident in the ones it does connect. Note that this is a threshold on a likelihood *ratio*, so it does not need to be retuned as coverage changes.
 
+The two methylation decisions can also be tuned separately from `--llr_thresh`:
+- `--dms_llr_thresh` sets the threshold for calling a CpG methylated or unmethylated on each haplotype, i.e. for defining differentially methylated sites (DMSs). It defaults to `--llr_thresh`.
+- `--read_llr_thresh` sets the threshold for assigning a read that carries no informative variant to a haplotype from its methylation pattern. It defaults to `--llr_thresh`.
+- `--min_cpg_coverage` sets the minimum read coverage (both haplotypes pooled, as reported by pb-CpG-tools or modkit) for a CpG to be considered as a candidate DMS [10].
+
+`--llr_thresh` still sets the threshold for assigning reads by their allelic states. Lowering any of these three values lets LongHap connect more phase blocks. In samples with weak haplotype-specific methylation, though, the extra connections are close to random, so we recommend keeping the defaults. For example:
+
+```commandline
+longhap --vcf example/deepvariant.vcf.gz --bam example/pacbio.bam --methylation_calls example/methylation.bed \
+    --reference example/toy_reference.fa --chrom chr1 --pacbio -o example/phased_variants.vcf.gz \
+    --dms_llr_thresh 2 --read_llr_thresh 2 --min_cpg_coverage 6
+```
+
+If you reuse a cached methylation transition matrix (`--output_transition_matrix_meth`), add `--force` or delete the file when changing these options. Otherwise, the cached matrix is loaded and the new values have no effect.
+
 The `--error_rate` flag sets the per-base sequencing error rate assumed when haplotagging reads against the inferred haplotypes. The default of 1e-3 suits PacBio HiFi data; a higher value is appropriate for noisier data and makes individual base mismatches count for less when assigning a read.
 
 The `--max_meth_distance` flag sets how far either side of an ambiguous transition LongHap searches the CpG pileup for informative sites, in bp [5000]. Widening it lets the methylation step reach further to bridge a gap, at the cost of runtime and memory, since more candidate sites are scored per transition. Note that methylation can only bridge a junction when reads from *both* sides overlap a shared differentially methylated site, so widening this window does not help across a genuinely read-free gap.
@@ -153,7 +168,8 @@ To require more support for the minor allele specifically when methylation infor
 longhap -h
 usage: longhap [-h] [--version] --vcf VCF -b BAM -r REFERENCE -c CHROM [-m METHYLATION_CALLS] [--snvs_only] [--multiallelics] [--ont] [--pacbio] [--no_ont_snv_fallback] [--no_lbp]
                   [--max_allele_length MAX_ALLELE_LENGTH] [--min_allele_count MIN_ALLELE_COUNT] [--min_allele_count_meth MIN_ALLELE_COUNT_METH] [--min_base_quality MIN_BASE_QUALITY]
-                  [--min_mapq MIN_MAPQ] [--use_supplementary] [--supplementary_distance DIST] [--min_meth_difference D] [--sample SAMPLE] [--llr_thresh LLR_THRESH] [--error_rate ERROR_RATE]
+                  [--min_mapq MIN_MAPQ] [--use_supplementary] [--supplementary_distance DIST] [--min_meth_difference D] [--sample SAMPLE] [--llr_thresh LLR_THRESH] [--dms_llr_thresh T]
+                  [--read_llr_thresh T] [--min_cpg_coverage N] [--error_rate ERROR_RATE]
                   [--max_meth_distance MAX_METH_DISTANCE] -o OUTPUT_VCF [--output_bam OUTPUT_BAM] [--output_read_assignments OUTPUT_READ_ASSIGNMENTS] [--output_blocks OUTPUT_BLOCKS]
                   [--output_transition_matrix OUTPUT_TRANSITION_MATRIX] [--output_transition_matrix_meth OUTPUT_TRANSITION_MATRIX_METH] [--output_read_states OUTPUT_READ_STATES]
                   [--output_variant_read_mapping OUTPUT_VARIANT_READ_MAPPING] [--output_allele_coverage OUTPUT_ALLELE_COVERAGE] [--output_unphaseable_variants OUTPUT_UNPHASEABLE_VARIANTS]
@@ -197,6 +213,9 @@ options:
   --sample SAMPLE       Sample to phase in a multi-sample VCF [first sample]
   --llr_thresh LLR_THRESH
                         Log-likelihood ratio threshold for determining methylation states, and read haplotagging [3]
+  --dms_llr_thresh T    Log-likelihood ratio threshold for calling the methylation state of a CpG on each haplotype, which defines differentially methylated sites [--llr_thresh]
+  --read_llr_thresh T   Log-likelihood ratio threshold for assigning a read not anchored by variants to a haplotype based on its methylation [--llr_thresh]
+  --min_cpg_coverage N  Minimum read coverage (both haplotypes pooled) for a CpG to be considered as a differentially methylated site [10]
   --error_rate ERROR_RATE
                         Per-base error rate assumed when haplotagging reads [1e-3]
   --max_meth_distance MAX_METH_DISTANCE
