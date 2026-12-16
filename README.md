@@ -327,6 +327,13 @@ LongHap's SNV switch error rate is lower than HapCUT2's but about twice WhatsHap
 
 ![figures/performance_ul_ont.png](figures/performance_ul_ont.png)
 
+#### Variability across individuals
+How much methylation helps phasing depends on the individual. Besides HG002, we phased six HPRC samples (HG00609, HG00658, HG00738, HG01099, HG02723, HG02615) from PacBio HiFi data and evaluated them against their haplotype-resolved assemblies. HG002 has stronger haplotype-specific methylation than the other six, and only in HG002 are methylation-based block connections clearly better than chance (24% of LongHap's connections are wrong). In the other six individuals, 38–53% of the connections made by either LongHap or MethPhaser are wrong, close to the 50% expected for random orientation.
+
+The two methods respond to this weak signal differently. LongHap only connects blocks when the methylation evidence supports it, so it makes few connections in these samples: 93–389 per genome. Its within-block SNV switch error rate therefore rises by only 4–15% over the sequence-only baseline. MethPhaser, applied to the same baseline, makes 3–11 times as many connections (450–1,828 per genome) with similar error rates, and its within-block switch error rate rises by 15–76%. MethPhaser's larger phase block N50 gains in these samples (9.5–16.3% versus 1.5–6.4% for LongHap) therefore come largely from connections that are close to random. Benchmarking on HG002 alone overstates how much methylation improves phasing in other individuals.
+
+The analysis and its data sources are described in [benchmarking/README.md](benchmarking/README.md#population-level-analysis).
+
 
 ### Computational requirements
 

@@ -44,9 +44,18 @@ To analyze these samples, you have manually download the data, update the paths 
 snakemake -s full_longhap_pipeline.smk --profile profiles/ --use-conda
 ```
 
-and to analyze LongHap's phasing, run:
+For each sample and autosome, this produces three phasings in `{base_results_dir}/{sample}/longhap/`:
+- `longhap`: LongHap without methylation information (baseline)
+- `longhap_meth`: LongHap with methylation information
+- `longhap_and_methphaser`: MethPhaser run on the baseline LongHap phasing (reads haplotagged with WhatsHap using the baseline phasing; primary alignments carrying 5mC calls only)
+
+We used MethPhaser v0.0.4 (https://github.com/treangenlab/methphaser, tag `0.0.4`). Set `methphaser_path` at the top of `full_longhap_pipeline.smk` to the directory of your MethPhaser checkout, and edit `meth_phaser_parallel` there so it calls `methphasing` from the same directory (by default it calls whichever `methphasing` is first on your `PATH`). If `methphaser_path` is left empty, the conda version from `envs/methphaser.yaml` (v0.0.3) is used instead.
+
+and to analyze the phasings, run:
 ```commandline
 snakemake -s analyze_longhap_phasing.smk --profile profiles/ --use-conda
 ```
+
+All three phasings are evaluated against the dipcall calls from the haplotype-resolved assemblies, restricted to the sites phased by all three. `longhap_meth` and `longhap_and_methphaser` are additionally evaluated relative to the baseline `longhap` phasing to score the block connections each method adds.
 
 The figures can be reproduced using Jupyter Notebook (`population_analyses.ipynb`).

@@ -26,7 +26,11 @@ samples_sex = {'HG00609': "male",
 
 chromosomes = np.arange(1, 23)
 
-tools = ['longhap', 'longhap_meth']
+# longhap_and_methphaser: MethPhaser run on the baseline LongHap phasing (full_longhap_pipeline.smk).
+# All tools are evaluated on the sites phased by every tool (shared_phased_sites_*), as in the HG002 benchmark.
+tools = ['longhap', 'longhap_meth', 'longhap_and_methphaser']
+# methylation-based tools, evaluated against the baseline LongHap phasing (new connections)
+baseline_of = {'longhap_meth': 'longhap', 'longhap_and_methphaser': 'longhap'}
 
 rule all:
     input:
@@ -396,8 +400,8 @@ rule eval_ph_cm_lh_sh:
         gt=base_dir + "{sample}/dipcall/asm.dip.vcf.gz",
         tbi=base_dir + "{sample}/dipcall/asm.dip.vcf.gz.tbi",
         exons =exons,
-        baseline=lambda wildcards: longhap_vcf.replace('.vcf.gz', '.annotated.vcf.gz').format(tool='longhap',
-            sample=wildcards.sample, chrom=wildcards.chrom),
+        baseline=lambda wildcards: longhap_vcf.replace('.vcf.gz', '.annotated.vcf.gz').format(
+            tool=baseline_of.get(wildcards.tool, 'longhap'), sample=wildcards.sample, chrom=wildcards.chrom),
         shared_sites=base_dir + "{sample}/longhap/shared_phased_sites_chr{chrom}.tab"
     output:
         summary=longhap_vcf.replace('.vcf.gz', '.annotated.evaluation.custom.tab'),
@@ -406,7 +410,7 @@ rule eval_ph_cm_lh_sh:
         anchored=longhap_vcf.replace('.vcf.gz', '.annotated.anchored.tsv'),
     params:
         chrom='chr{chrom}',
-        options=lambda wildcards, input: f"--baseline_vcf <(bcftools norm -m -any {input.baseline} | bcftools view -T <(sort -k2n {input.shared_sites}))" if wildcards.tool == 'longhap_meth'  else ''
+        options=lambda wildcards, input: f"--baseline_vcf <(bcftools norm -m -any {input.baseline} | bcftools view -T <(sort -k2n {input.shared_sites}))" if wildcards.tool in baseline_of else ''
     resources:
         mem_mb=2 * 1024,
         runtime=5

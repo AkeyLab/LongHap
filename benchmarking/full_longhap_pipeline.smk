@@ -15,7 +15,11 @@ par_regions_bed_url = config['par_regions_bed_url']
 gt_variants_url = config['gt_variants_url']
 autosomes = [str(i) for i in range(1, 23)]
 sex_chromosomes=['X', "Y"]
-phasing_methods = ['longhap_meth', "longhap"]
+# longhap_and_methphaser: MethPhaser run on the baseline (no-methylation) LongHap phasing
+phasing_methods = ['longhap_meth', "longhap", "longhap_and_methphaser"]
+# directory holding MethPhaser's meth_phaser_parallel / meth_phaser_post_processing;
+# empty falls back to the conda version (0.0.3) in envs/methphaser.yaml
+methphaser_path = '~/methphaser/'
 
 samples = ['HG00609', 'HG00658', 'HG00738', 'HG01099', 'HG02723', 'HG02615', 'HG002']
 
@@ -23,11 +27,11 @@ seq_tech = ['hifi']
 
 rule all:
     input:
-        expand(base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.vcf.gz.tbi",
+        expand(base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.vcf.gz.tbi",
                chrom=autosomes,  phasing_method=phasing_methods, aligner=aligner, seq_tech=seq_tech, sample=samples),
-        expand(base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.stats.tsv",
+        expand(base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.stats.tsv",
                chrom=autosomes, phasing_method=phasing_methods, aligner=aligner, seq_tech=seq_tech, sample=samples),
-        expand(base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.stats_complex_variants.tsv",
+        expand(base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.stats_complex_variants.tsv",
                chrom=autosomes, phasing_method=phasing_methods, aligner=aligner, seq_tech=seq_tech, sample=samples),
 
 rule download_reference_genome:
@@ -405,15 +409,15 @@ rule run_longhap_meth_phase_indels:
         ref=ref_dir + reference_genome_url.split('/')[-1].replace('.fa.gz', ".upper.fa"),
         methylation=base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.{aligner}.methylation.combined.bed.gz"
     output:
-        vcf=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_phased.vcf.gz",
-        blocks=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_blocks.bed",
-        npz=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_transition_mat_variants.npz",
-        npz_meth=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_transition_mat_meth.npz",
-        read_states=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_read_states.json",
-        meth=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_diff_meth_sites.tab",
-        variant_read_mapping=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_variant_read_mapping.json",
-        unphaseable_variants=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_unphaseable_variants.npz",
-        allele_coverage=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_allele_coverage.npz"
+        vcf=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_phased.vcf.gz",
+        blocks=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_blocks.bed",
+        npz=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_transition_mat_variants.npz",
+        npz_meth=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_transition_mat_meth.npz",
+        read_states=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_read_states.json",
+        meth=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_diff_meth_sites.tab",
+        variant_read_mapping=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_variant_read_mapping.json",
+        unphaseable_variants=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_unphaseable_variants.npz",
+        allele_coverage=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth_allele_coverage.npz"
     conda:
         "envs/longhap.yaml"
     params:
@@ -428,7 +432,7 @@ rule run_longhap_meth_phase_indels:
     resources:
         runtime=60,
         mem_mb=16 * 1024
-    benchmark: base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth.benchmark"
+    benchmark: base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_meth.benchmark"
     shell:
         "{params.longhap_path} --vcf {input.vcf} -b {input.bam} -c {params.chrom} -r {input.ref} "
         "-o {output.vcf} --output_blocks {output.blocks} --output_transition_matrix {output.npz} "
@@ -445,13 +449,13 @@ rule run_longhap_phase_indels:
         bam=base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.{aligner}.bam",
         ref=ref_dir + reference_genome_url.split('/')[-1].replace('.fa.gz', ".upper.fa")
     output:
-        vcf=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_phased.vcf.gz",
-        blocks=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_blocks.bed",
-        npz=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_transition_mat.npz",
-        read_states=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_read_states.json",
-        variant_read_mapping=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_variant_read_mapping.json",
-        unphaseable_variants=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_unphaseable_variants.npz",
-        allele_coverage=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_allele_coverage.npz"
+        vcf=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_phased.vcf.gz",
+        blocks=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_blocks.bed",
+        npz=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_transition_mat.npz",
+        read_states=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_read_states.json",
+        variant_read_mapping=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_variant_read_mapping.json",
+        unphaseable_variants=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_unphaseable_variants.npz",
+        allele_coverage=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_allele_coverage.npz"
     conda:
         "envs/longhap.yaml"
     params:
@@ -466,7 +470,7 @@ rule run_longhap_phase_indels:
     resources:
         runtime=60,
         mem_mb=16 * 1024
-    benchmark: base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap.benchmark"
+    benchmark: base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap.benchmark"
     shell:
         "{params.longhap_path} --vcf {input.vcf} -b {input.bam} -c {params.chrom} -r {input.ref} "
         "-o {output.vcf} --output_blocks {output.blocks} --output_transition_matrix {output.npz} "
@@ -476,9 +480,9 @@ rule run_longhap_phase_indels:
 
 rule index_phased_vcf:
     input:
-        vcf=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.vcf.gz"
+        vcf=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.vcf.gz"
     output:
-        base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.vcf.gz.tbi"
+        base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.vcf.gz.tbi"
     conda:
         "envs/samtools.yaml"
     resources:
@@ -494,10 +498,10 @@ rule index_phased_vcf:
 
 rule run_whatshap_stats:
     input:
-        base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.vcf.gz"
+        base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.vcf.gz"
     output:
-        gtf=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.stats.gtf",
-        tsv=base_results_dir+ "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.stats.tsv"
+        gtf=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.stats.gtf",
+        tsv=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.stats.tsv"
     conda:
         "envs/whatshap.yaml"
     resources:
@@ -511,10 +515,10 @@ rule run_whatshap_stats:
 
 rule run_whatshap_stats_complex:
     input:
-        base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.vcf.gz"
+        base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.vcf.gz"
     output:
-        gtf=base_results_dir + "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.stats_complex_variants.gtf",
-        tsv=base_results_dir+ "{sample}/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.stats_complex_variants.tsv"
+        gtf=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.stats_complex_variants.gtf",
+        tsv=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.{phasing_method}_phased.stats_complex_variants.tsv"
     conda:
         "envs/whatshap.yaml"
     resources:
@@ -525,3 +529,130 @@ rule run_whatshap_stats_complex:
         seq_tech="|".join(seq_tech)
     shell:
         'whatshap stats --gtf={output.gtf} --tsv={output.tsv} <(bcftools view -V snps {input})'
+
+
+# ---------------------------------------------------------------- MethPhaser on baseline LongHap
+# Same steps as the HG002 benchmark (Snakefile): haplotag the reads with the baseline LongHap
+# phasing, keep primary alignments carrying a 5mC call, run MethPhaser with the baseline's
+# whatshap stats GTF as phase blocks, then sort its VCF.
+
+rule run_whatshap_haplotag_longhap:
+    input:
+        vcf=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_phased.vcf.gz",
+        tbi=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_phased.vcf.gz.tbi",
+        bam=base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.{aligner}.bam",
+        ref=ref_dir + reference_genome_url.split('/')[-1].replace('.fa.gz', ".upper.fa")
+    output:
+        bam=temp(base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.chr{chrom}.{aligner}.longhap_haplotagged.bam"),
+        tsv=temp(base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.chr{chrom}.{aligner}.longhap_haplotags.tsv")
+    conda:
+        "envs/whatshap.yaml"
+    wildcard_constraints:
+        aligner=aligner,
+        seq_tech="|".join(seq_tech),
+        chrom="|".join(autosomes)
+    threads: 1
+    resources:
+        runtime=62,
+        mem_mb=4 * 1024
+    benchmark: base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.chr{chrom}.{aligner}.longhap_haplotag.benchmark"
+    params:
+        chrom='chr{chrom}'
+    shell:
+        "whatshap haplotag -o {output.bam} --output-haplotag-list {output.tsv} --reference {input.ref} "
+        "--regions {params.chrom} --ignore-read-groups --skip-missing-contigs "
+        "--output-threads {threads} {input.vcf} {input.bam}"
+
+rule primary_methylated_alignments_longhap:
+    # MethPhaser wants primary alignments that carry a 5mC call
+    input:
+        base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.chr{chrom}.{aligner}.longhap_haplotagged.bam"
+    output:
+        bam=temp(base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.chr{chrom}.{aligner}.primary_aln.longhap_haplotagged.bam"),
+        bai=temp(base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.chr{chrom}.{aligner}.primary_aln.longhap_haplotagged.bam.bai")
+    conda:
+        "envs/samtools.yaml"
+    wildcard_constraints:
+        aligner=aligner,
+        seq_tech="|".join(seq_tech),
+        chrom="|".join(autosomes)
+    threads: 1
+    resources:
+        runtime=4 * 60,
+        mem_mb=16 * 1024
+    shell:
+        "samtools view -@ {threads} -F 2304 -h {input} | grep -e ^@ -e \"C+m\" | grep -v -e \"C+m.;\" | "
+        "samtools view -b > {output.bam}; "
+        "samtools index -@ {threads} -b {output.bam}"
+
+rule run_methphaser_longhap:
+    input:
+        bam=base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.chr{chrom}.{aligner}.primary_aln.longhap_haplotagged.bam",
+        bai=base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.chr{chrom}.{aligner}.primary_aln.longhap_haplotagged.bam.bai",
+        ref=ref_dir + reference_genome_url.split('/')[-1].replace('.fa.gz', ".upper.fa"),
+        vcf=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_phased.vcf.gz",
+        gtf=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_phased.stats.gtf"
+    output:
+        temp(directory(base_results_dir + "{sample}/longhap/methphaser_{seq_tech}_{aligner}_chr{chrom}_longhap/"))
+    conda:
+        "envs/methphaser.yaml"
+    params:
+        methphaser_path=methphaser_path
+    wildcard_constraints:
+        aligner=aligner,
+        seq_tech="|".join(seq_tech),
+        chrom="|".join(autosomes)
+    threads: 1
+    resources:
+        runtime=14 * 60,
+        mem_mb=24 * 1024
+    benchmark: base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_and_methphaser.benchmark"
+    shell:
+        "{params.methphaser_path}meth_phaser_parallel -b {input.bam} -r {input.ref} -vc {input.vcf} "
+        "-g {input.gtf} -o {output} -t {threads}"
+
+rule run_methphaser_post_processing_longhap:
+    input:
+        methphaser=base_results_dir + "{sample}/longhap/methphaser_{seq_tech}_{aligner}_chr{chrom}_longhap/",
+        bam=base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.chr{chrom}.{aligner}.primary_aln.longhap_haplotagged.bam",
+        bai=base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.chr{chrom}.{aligner}.primary_aln.longhap_haplotagged.bam.bai",
+        vcf=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_phased.vcf.gz",
+        tbi=base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_phased.vcf.gz.tbi"
+    output:
+        temp(base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_and_methphaser_phased_unsorted.vcf.gz")
+    conda:
+        "envs/methphaser.yaml"
+    params:
+        methphaser_path=methphaser_path,
+        bam_prefix=base_results_dir + "{sample}/alignments/{seq_tech}_reads_to_hs1.chr{chrom}.{aligner}.longhap_and_methphaser.methtagged"
+    wildcard_constraints:
+        aligner=aligner,
+        seq_tech="|".join(seq_tech),
+        chrom="|".join(autosomes)
+    threads: 1
+    resources:
+        runtime=62,
+        mem_mb=8 * 1024
+    benchmark: base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_and_methphaser_post_processing.benchmark"
+    shell:
+        # the re-tagged BAMs are not used downstream
+        "{params.methphaser_path}meth_phaser_post_processing -ib {input.bam} -if {input.methphaser} "
+        "-ov {output} -ob {params.bam_prefix} -vc {input.vcf} -t {threads}; "
+        "rm -f {params.bam_prefix}*.bam"
+
+rule sort_methphaser_longhap:
+    input:
+        base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_and_methphaser_phased_unsorted.vcf.gz"
+    output:
+        base_results_dir + "{sample}/longhap/deepvariant_sniffles_{seq_tech}_hs1.{aligner}.chr{chrom}.longhap_and_methphaser_phased.vcf.gz"
+    conda:
+        "envs/samtools.yaml"
+    wildcard_constraints:
+        aligner=aligner,
+        seq_tech="|".join(seq_tech),
+        chrom="|".join(autosomes)
+    resources:
+        runtime=62,
+        mem_mb=4 * 1024
+    shell:
+        "bcftools sort -Oz -o {output} {input}"
