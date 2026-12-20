@@ -26,17 +26,21 @@ samples_sex = {'HG00609': "male",
 
 chromosomes = np.arange(1, 23)
 
-tools = ['longhap', 'longhap_meth']
+# longhap_and_methphaser: MethPhaser run on the baseline LongHap phasing (full_longhap_pipeline.smk).
+# All tools are evaluated on the sites phased by every tool (shared_phased_sites_*), as in the HG002 benchmark.
+tools = ['longhap', 'longhap_meth', 'longhap_and_methphaser']
+# methylation-based tools, evaluated against the baseline LongHap phasing (new connections)
+baseline_of = {'longhap_meth': 'longhap', 'longhap_and_methphaser': 'longhap'}
 
 rule all:
     input:
-        expand(longhap_vcf.replace('.vcf.gz','.annotated.stats.tsv'),sample=samples,
+        expand(longhap_vcf.replace('.vcf.gz','.stats.tsv'),sample=samples,
             chrom=chromosomes,tool=tools),
-        expand(longhap_vcf.replace('.vcf.gz', '.annotated.rare.stats.tsv'), sample=samples,
+        expand(longhap_vcf.replace('.vcf.gz', '.rare.stats.tsv'), sample=samples,
             chrom=chromosomes, tool=tools),
-        expand(longhap_vcf.replace('.vcf.gz','.annotated.complex.stats.tsv'), sample=samples,
+        expand(longhap_vcf.replace('.vcf.gz','.complex.stats.tsv'), sample=samples,
             chrom=chromosomes, tool=tools),
-        expand(longhap_vcf.replace('.vcf.gz', '.annotated.rare.complex.stats.tsv'), sample=samples,
+        expand(longhap_vcf.replace('.vcf.gz', '.rare.complex.stats.tsv'), sample=samples,
             chrom=chromosomes, tool=tools),
         expand(longhap_vcf.replace('.vcf.gz', '.annotated.evaluation.tab'), sample=samples,
             chrom=chromosomes, tool=tools),
@@ -131,10 +135,10 @@ rule get_rare_variants:
 
 rule run_whatshap_stats:
     input:
-        rare_vcf = longhap_vcf.replace('.vcf.gz', '.annotated.vcf.gz')
+        rare_vcf = longhap_vcf
     output:
-        gtf=longhap_vcf.replace('.vcf.gz', '.annotated.stats.gtf'),
-        tsv=longhap_vcf.replace('.vcf.gz', '.annotated.stats.tsv')
+        gtf=longhap_vcf.replace('.vcf.gz', '.stats.gtf'),
+        tsv=longhap_vcf.replace('.vcf.gz', '.stats.tsv')
     conda:
         "envs/whatshap.yaml"
     resources:
@@ -145,24 +149,25 @@ rule run_whatshap_stats:
 
 rule run_whatshap_stats_rare:
     input:
-        rare_vcf = longhap_vcf.replace('.vcf.gz', '.annotated.rare.vcf.gz')
+        vcf=longhap_vcf.replace('.vcf.gz', '.annotated.rare.vcf.gz')
     output:
-        gtf=longhap_vcf.replace('.vcf.gz', '.annotated.rare.stats.gtf'),
-        tsv=longhap_vcf.replace('.vcf.gz', '.annotated.rare.stats.tsv')
+        gtf=longhap_vcf.replace('.vcf.gz', '.rare.stats.gtf'),
+        tsv=longhap_vcf.replace('.vcf.gz', '.rare.stats.tsv')
     conda:
         "envs/whatshap.yaml"
     resources:
         runtime=20,
         mem_mb=4 * 1024
     shell:
-        'whatshap stats --gtf={output.gtf} --tsv={output.tsv} {input}'
+        # rare variants (1KGP AF < 0.01): split records from the annotated VCF
+        "whatshap stats --gtf={output.gtf} --tsv={output.tsv} {input.vcf}"
 
 rule run_whatshap_stats_complex:
     input:
-        rare_vcf = longhap_vcf.replace('.vcf.gz', '.annotated.vcf.gz')
+        rare_vcf = longhap_vcf
     output:
-        gtf = longhap_vcf.replace('.vcf.gz','.annotated.complex.stats.gtf'),
-        tsv = longhap_vcf.replace('.vcf.gz','.annotated.complex.stats.tsv')
+        gtf = longhap_vcf.replace('.vcf.gz','.complex.stats.gtf'),
+        tsv = longhap_vcf.replace('.vcf.gz','.complex.stats.tsv')
     conda:
         "envs/whatshap.yaml"
     resources:
@@ -174,18 +179,19 @@ rule run_whatshap_stats_complex:
 
 rule run_whatshap_stats_rare_complex:
     input:
-        rare_vcf = longhap_vcf.replace('.vcf.gz', '.annotated.rare.vcf.gz')
+        vcf=longhap_vcf.replace('.vcf.gz', '.annotated.rare.vcf.gz')
     output:
-        gtf = longhap_vcf.replace('.vcf.gz','.annotated.rare.complex.stats.gtf'),
-        tsv = longhap_vcf.replace('.vcf.gz','.annotated.rare.complex.stats.tsv')
+        gtf = longhap_vcf.replace('.vcf.gz','.rare.complex.stats.gtf'),
+        tsv = longhap_vcf.replace('.vcf.gz','.rare.complex.stats.tsv')
     conda:
         "envs/whatshap.yaml"
     resources:
         runtime=20,
         mem_mb=4 * 1024
     shell:
-        'whatshap stats --gtf={output.gtf} --tsv={output.tsv} <(bcftools view -V snps {input})'
-
+        # rare INDELs/SVs (1KGP AF < 0.01): split records from the annotated VCF, SNVs removed
+        "whatshap stats --gtf={output.gtf} --tsv={output.tsv} <(bcftools view -V snps {input})"
+        
 def get_sex_specific_dipcall_options(wildcards):
     options = ''
     if samples_sex[wildcards.sample] == 'male':
@@ -232,7 +238,7 @@ rule index_assembly_calls:
 rule get_phased_sites:
     input:
         vcf=longhap_vcf.replace('.vcf.gz', '.annotated.vcf.gz'),
-        tbi=longhap_vcf.replace('.vcf.gz', '.annotated.vcf.gz')
+        tbi=longhap_vcf.replace('.vcf.gz', '.annotated.vcf.gz.tbi')
     output:
         tab=longhap_vcf.replace('.vcf.gz', '.annotated.phased_sites.tab')
     conda:
@@ -246,7 +252,7 @@ rule get_phased_sites:
 rule get_phased_rare_sites:
     input:
         vcf=longhap_vcf.replace('.vcf.gz', '.annotated.rare.vcf.gz'),
-        tbi=longhap_vcf.replace('.vcf.gz', '.annotated.rare,vcf.gz')
+        tbi=longhap_vcf.replace('.vcf.gz', '.annotated.rare.vcf.gz.tbi')
     output:
         tab=longhap_vcf.replace('.vcf.gz', '.annotated.rare.phased_sites.tab')
     conda:
@@ -284,7 +290,7 @@ def get_input_shared_phased_rare_sites(wildcards):
 
 rule get_shared_phased_rare_sites:
     input:
-        get_input_shared_phased_sites
+        get_input_shared_phased_rare_sites
     output:
         base_dir + "{sample}/longhap/shared_phased_rare_sites_chr{chrom}.tab"
     resources:
@@ -316,7 +322,7 @@ rule run_whatshap_compare:
     shell:
         "whatshap compare --names truth,query --ignore-sample-name --tsv-pairwise {output.tab} "
         "--switch-error-bed {output.bed} <(bcftools norm -r {params.chrom} -m -any {input.gt}) "
-        "<(bcftools annotate -x \"FORMAT/PS\" {input.vcf} | bcftools norm -m -any | "
+        "<(bcftools norm -m -any {input.vcf} | "
         "bcftools view -T <(sort -k2n {input.shared_sites}))"
 
 
@@ -339,7 +345,7 @@ rule run_whatshap_compare_rare:
     shell:
         "whatshap compare --names truth,query --ignore-sample-name --tsv-pairwise {output.tab} "
         "--switch-error-bed {output.bed} <(bcftools norm -r {params.chrom} -m -any {input.gt}) "
-        "<(bcftools annotate -x \"FORMAT/PS\" {input.vcf} | bcftools norm -m -any | "
+        "<(bcftools norm -m -any {input.vcf} | "
         "bcftools view -T <(sort -k2n {input.shared_sites}))"
 
 
@@ -362,7 +368,7 @@ rule run_whatshap_compare_complex:
     shell:
         "whatshap compare --names truth,query --ignore-sample-name --tsv-pairwise {output.tab} "
         "--switch-error-bed {output.bed} <(bcftools norm -r {params.chrom} -m -any {input.gt}) "
-        "<(bcftools annotate -x \"FORMAT/PS\" {input.vcf} | bcftools norm -m -any  | "
+        "<(bcftools norm -m -any {input.vcf} | "
         "bcftools view -T <(sort -k2n {input.shared_sites}) | bcftools view -V snps)"
 
 
@@ -385,7 +391,7 @@ rule run_whatshap_compare_rare_complex:
     shell:
         "whatshap compare --names truth,query --ignore-sample-name --tsv-pairwise {output.tab} "
         "--switch-error-bed {output.bed} <(bcftools norm -r {params.chrom} -m -any {input.gt}) "
-        "<(bcftools annotate -x \"FORMAT/PS\" {input.vcf} | bcftools norm -m -any  | "
+        "<(bcftools norm -m -any {input.vcf} | "
         "bcftools view -T <(sort -k2n {input.shared_sites}) | bcftools view -V snps)"
 
 rule eval_ph_cm_lh_sh:
@@ -394,9 +400,9 @@ rule eval_ph_cm_lh_sh:
         gt=base_dir + "{sample}/dipcall/asm.dip.vcf.gz",
         tbi=base_dir + "{sample}/dipcall/asm.dip.vcf.gz.tbi",
         exons =exons,
-        baseline=lambda wildcards: longhap_vcf.replace('.vcf.gz', '.annotated.vcf.gz').format(tool='longhap',
-            sample=wildcards.sample, chrom=wildcards.chrom),
-        shared_sites=base_dir + "{sample}/longhap/shared_phased_rare_sites_chr{chrom}.tab"
+        baseline=lambda wildcards: longhap_vcf.replace('.vcf.gz', '.annotated.vcf.gz').format(
+            tool=baseline_of.get(wildcards.tool, 'longhap'), sample=wildcards.sample, chrom=wildcards.chrom),
+        shared_sites=base_dir + "{sample}/longhap/shared_phased_sites_chr{chrom}.tab"
     output:
         summary=longhap_vcf.replace('.vcf.gz', '.annotated.evaluation.custom.tab'),
         genes=longhap_vcf.replace('.vcf.gz', '.annotated.evaluation.genes.tsv'),
@@ -404,7 +410,7 @@ rule eval_ph_cm_lh_sh:
         anchored=longhap_vcf.replace('.vcf.gz', '.annotated.anchored.tsv'),
     params:
         chrom='chr{chrom}',
-        options=lambda wildcards, input: f"--baseline_vcf <(bcftools norm -m -any {input.baseline} | bcftools view -T <(sort -k2n {input.shared_sites}))" if wildcards.tool == 'longhap_meth'  else ''
+        options=lambda wildcards, input: f"--baseline_vcf <(bcftools norm -m -any {input.baseline} | bcftools view -T <(sort -k2n {input.shared_sites}))" if wildcards.tool in baseline_of else ''
     resources:
         mem_mb=2 * 1024,
         runtime=5

@@ -4,6 +4,7 @@
 
 - [Description of LongHap](#description-of-longhap)
 - [Installation](#installation)
+- [Requirements](#requirements)
 - [Exemplary Usage](#exemplary-usage)
 - [Outputs](#outputs)
 - [Preparation of Inputs](#preparation-of-inputs)
@@ -133,39 +134,64 @@ longhap \
 
 When using ONT data, replace the `--pacbio` flag with `--ont`. When you want to phase SNVs only, add the `--snvs_only` flag. When you want to phase multiallelic variants, add the `--multiallelics` flag.
 
+With `--ont`, LongHap calls SNV alleles from a read by matching the 3-mer centered on the variant, which guards against ONT's context-dependent base-calling errors. Variants whose 3-mer evidence fails the strand filter are then retried by matching the variant base alone. This fallback is on by default (for both ONT and UL-ONT data) and raises the fraction of phased SNVs considerably without changing the switch error rate between the variants that were already phased. Add `--no_ont_snv_fallback` to restore the stricter 3-mer-only behaviour. The flag has no effect on PacBio data.
+
+By default, LongHap only uses primary alignments. Add `--use_supplementary` to also use supplementary alignments, so that a read split across several alignments can link the variants on each piece. `--supplementary_distance` sets the furthest apart, in bp, two variants resolved by different alignments of the same read may be and still be linked [100000]; set it to 0 to remove the limit.
+
+By default, LongHap re-estimates the transitions around INDELs, SVs and low-support variants with loopy belief propagation, embedding them into the broader haplotype context. Add `--no_lbp` to skip this step and use only the transitions between adjacent variant pairs. This flag is intended for ablation analyses and is not recommended for regular use.
+
 By default, we exclude SVs > 50000 bp. This threshold can be adjusted with the `--max_allele_length` flag.
 
 To exclude variants with very low support for the minor allele, use the `--min_allele_count` and `--min_allele_count_meth` flags. By default, these flags are set to 1 and 2, meaning that at least the minor allele for a variant must be supported by 1 and 2 reads to be considered for phasing and methylation phasing, respectively.
 
-To exclude bases covering heterozygous variants with a base quality below a certain threshold, use the `--min_base_quality` flag. This is particularly useful when phasing SNPs from ONT data, where low base qualities may indicate systematic errors. By default, this flag is 0.
+The `--min_base_quality` flag makes LongHap ignore read bases at heterozygous SNVs whose base quality is at or below the given threshold. We recommend keeping the default of 0 for both PacBio and ONT data.
 
 When phasing a multi-sample VCF, LongHap phases the first sample by default. Use the `--sample` flag to select a different one by name.
 
 The `--llr_thresh` flag sets the log-likelihood ratio threshold used for two decisions: whether a CpG site is confidently methylated or unmethylated on a haplotype, and whether a read can be assigned to a haplotype from its methylation pattern or from its allelic states. It defaults to 3, i.e. odds of 1000:1. Raising it makes both decisions more conservative — fewer sites are called differentially methylated and fewer reads are haplotagged, so LongHap connects fewer phase blocks but is more confident in the ones it does connect. Note that this is a threshold on a likelihood *ratio*, so it does not need to be retuned as coverage changes.
 
+The two methylation decisions can also be tuned separately from `--llr_thresh`:
+- `--dms_llr_thresh` sets the threshold for calling a CpG methylated or unmethylated on each haplotype, i.e. for defining differentially methylated sites (DMSs). It defaults to `--llr_thresh`.
+- `--read_llr_thresh` sets the threshold for assigning a read that carries no informative variant to a haplotype from its methylation pattern. It defaults to `--llr_thresh`.
+- `--min_cpg_coverage` sets the minimum read coverage (both haplotypes pooled, as reported by pb-CpG-tools or modkit) for a CpG to be considered as a candidate DMS [10].
+
+`--llr_thresh` still sets the threshold for assigning reads by their allelic states. Lowering any of these three values lets LongHap connect more phase blocks. In samples with weak haplotype-specific methylation, though, the extra connections are close to random, so we recommend keeping the defaults. For example:
+
+```commandline
+longhap --vcf example/deepvariant.vcf.gz --bam example/pacbio.bam --methylation_calls example/methylation.bed \
+    --reference example/toy_reference.fa --chrom chr1 --pacbio -o example/phased_variants.vcf.gz \
+    --dms_llr_thresh 2 --read_llr_thresh 2 --min_cpg_coverage 6
+```
+
+If you reuse a cached methylation transition matrix (`--output_transition_matrix_meth`), add `--force` or delete the file when changing these options. Otherwise, the cached matrix is loaded and the new values have no effect.
+
 The `--error_rate` flag sets the per-base sequencing error rate assumed when haplotagging reads against the inferred haplotypes. The default of 1e-3 suits PacBio HiFi data; a higher value is appropriate for noisier data and makes individual base mismatches count for less when assigning a read.
 
-The `--max_meth_distance` flag sets how far either side of an ambiguous transition LongHap searches the CpG pileup for informative sites, in bp [5000]. Widening it lets the methylation step reach further to bridge a gap, at the cost of runtime and memory, since more candidate sites are scored per transition. Note that methylation can only bridge a junction when reads from*both* sides overlap a shared differentially methylated site, so widening this window does not help across a genuinely read-free gap.
+The `--max_meth_distance` flag sets how far either side of an ambiguous transition LongHap searches the CpG pileup for informative sites, in bp [5000]. Widening it lets the methylation step reach further to bridge a gap, at the cost of runtime and memory, since more candidate sites are scored per transition. Note that methylation can only bridge a junction when reads from *both* sides overlap a shared differentially methylated site, so widening this window does not help across a genuinely read-free gap.
 
 To require more support for the minor allele specifically when methylation information is used, set `--min_allele_count_meth` [2]. This is applied on top of `--min_allele_count` and gates whether a methylation-derived transition is written at all.
+
+`--min_meth_difference` sets the minimum difference between the two haplotypes in mean per-read methylation log-likelihood ratio for a CpG site to count as differentially methylated [0, disabled]. Raising it lowers the error rate of the connections methylation makes, but it sharply reduces how many connections are made, which increases the overall error. We recommend leaving it at 0.
 
 #### The complete list of options
 ```
 longhap -h
-usage: longhap [-h] [--version] --vcf VCF -b BAM -r REFERENCE -c CHROM [-m METHYLATION_CALLS] [--snvs_only] [--multiallelics] [--ont] [--pacbio] [--max_allele_length MAX_ALLELE_LENGTH]
-                  [--min_allele_count MIN_ALLELE_COUNT] [--min_allele_count_meth MIN_ALLELE_COUNT_METH] [--min_base_quality MIN_BASE_QUALITY] [--min_mapq MIN_MAPQ] [--sample SAMPLE]
-                  [--llr_thresh LLR_THRESH] [--error_rate ERROR_RATE] [--max_meth_distance MAX_METH_DISTANCE] -o OUTPUT_VCF [--output_bam OUTPUT_BAM]
-                  [--output_read_assignments OUTPUT_READ_ASSIGNMENTS] [--output_blocks OUTPUT_BLOCKS] [--output_transition_matrix OUTPUT_TRANSITION_MATRIX]
-                  [--output_transition_matrix_meth OUTPUT_TRANSITION_MATRIX_METH] [--output_read_states OUTPUT_READ_STATES] [--output_variant_read_mapping OUTPUT_VARIANT_READ_MAPPING]
-                  [--output_allele_coverage OUTPUT_ALLELE_COVERAGE] [--output_unphaseable_variants OUTPUT_UNPHASEABLE_VARIANTS]
+usage: longhap [-h] [--version] --vcf VCF -b BAM -r REFERENCE -c CHROM [-m METHYLATION_CALLS] [--snvs_only] [--multiallelics] [--ont] [--pacbio] [--no_ont_snv_fallback] [--no_lbp]
+                  [--max_allele_length MAX_ALLELE_LENGTH] [--min_allele_count MIN_ALLELE_COUNT] [--min_allele_count_meth MIN_ALLELE_COUNT_METH] [--min_base_quality MIN_BASE_QUALITY]
+                  [--min_mapq MIN_MAPQ] [--use_supplementary] [--supplementary_distance DIST] [--min_meth_difference D] [--sample SAMPLE] [--llr_thresh LLR_THRESH] [--dms_llr_thresh T]
+                  [--read_llr_thresh T] [--min_cpg_coverage N] [--error_rate ERROR_RATE]
+                  [--max_meth_distance MAX_METH_DISTANCE] -o OUTPUT_VCF [--output_bam OUTPUT_BAM] [--output_read_assignments OUTPUT_READ_ASSIGNMENTS] [--output_blocks OUTPUT_BLOCKS]
+                  [--output_transition_matrix OUTPUT_TRANSITION_MATRIX] [--output_transition_matrix_meth OUTPUT_TRANSITION_MATRIX_METH] [--output_read_states OUTPUT_READ_STATES]
+                  [--output_variant_read_mapping OUTPUT_VARIANT_READ_MAPPING] [--output_allele_coverage OUTPUT_ALLELE_COVERAGE] [--output_unphaseable_variants OUTPUT_UNPHASEABLE_VARIANTS]
                   [--output_differentially_methylated_sites OUTPUT_DIFFERENTIALLY_METHYLATED_SITES] [--use_all_methylated_sites] [--force] [--log LOG] [-v]
 
 options:
   -h, --help            show this help message and exit
+  --version             show program's version number and exit
   --vcf VCF             Input VCF with called variants
   -b BAM, --bam BAM     Sorted alignment bam
   -r REFERENCE, --reference REFERENCE
-                        Reference fasta. Must be indexed with samtools faidx.
+                        Reference fasta. Must be indexed with samtools faidx
   -c CHROM, --chrom CHROM
                         Chromosome
   -m METHYLATION_CALLS, --methylation_calls METHYLATION_CALLS
@@ -174,6 +200,9 @@ options:
   --multiallelics       Also phase multiallelic variants or not [False]
   --ont                 Data is Oxford Nanopore data [False]
   --pacbio              Data is PacBio HiFi data [False]
+  --no_ont_snv_fallback
+                        ONT only: phase SNVs from 3-mer matches alone. By default a variant whose 3-mer evidence fails the strand filter is retried with single-base matches [use fallback]
+  --no_lbp              Do not re-estimate transitions around INDELs, SVs and low-support variants with loopy belief propagation; use the adjacent-pair transitions only. Intended for ablation analyses [use loopy belief propagation]
   --max_allele_length MAX_ALLELE_LENGTH
                         Maximum length of alleles to consider for phasing in bp [50000]
   --min_allele_count MIN_ALLELE_COUNT
@@ -181,8 +210,7 @@ options:
   --min_allele_count_meth MIN_ALLELE_COUNT_METH
                         How many examples of the minor allele must be present in the reads to consider the variant for methylation phasing [2]
   --min_base_quality MIN_BASE_QUALITY
-                        Minimum base quality to consider a base for phasing. Only affects SNP phasing. For HiFi data, all bases should be consider, that is a minimum quality of 0. For ONT data, a threshold of 10 is recommended
-                        [0]
+                        Bases at or below this quality are ignored. Only affects SNV phasing. 0 is recommended for both PacBio and ONT data [0]
   --min_mapq MIN_MAPQ   Minimum mapping quality to consider a read for phasing [20]
   --use_supplementary   Also use supplementary alignments [ignore them]
   --supplementary_distance DIST
@@ -191,10 +219,13 @@ options:
   --min_meth_difference D
                         Minimum difference between the haplotypes in mean per-read methylation log-likelihood ratio for a site to count as
                         differentially methylated. Increasing it reduces the error rate of new connections made but drastically reduces
-                        the number of connections made, increasing overall error.0 disables it [0]
+                        the number of connections made, increasing overall error. 0 disables it [0]
   --sample SAMPLE       Sample to phase in a multi-sample VCF [first sample]
   --llr_thresh LLR_THRESH
                         Log-likelihood ratio threshold for determining methylation states, and read haplotagging [3]
+  --dms_llr_thresh T    Log-likelihood ratio threshold for calling the methylation state of a CpG on each haplotype, which defines differentially methylated sites [--llr_thresh]
+  --read_llr_thresh T   Log-likelihood ratio threshold for assigning a read not anchored by variants to a haplotype based on its methylation [--llr_thresh]
+  --min_cpg_coverage N  Minimum read coverage (both haplotypes pooled) for a CpG to be considered as a differentially methylated site [10]
   --error_rate ERROR_RATE
                         Per-base error rate assumed when haplotagging reads [1e-3]
   --max_meth_distance MAX_METH_DISTANCE
@@ -216,7 +247,7 @@ options:
   --output_variant_read_mapping OUTPUT_VARIANT_READ_MAPPING
                         If provided read names covering a specific variant will be saved to this file as json. Allows faster re-runs.
   --output_allele_coverage OUTPUT_ALLELE_COVERAGE
-                        If provided allele coverage will be saved to this file as npy (.npy). Sites with one allele absent from reads bill be ignored. Allows faster re-runs.
+                        If provided allele coverage will be saved to this file as npz (.npz). Sites with one allele absent from reads will be ignored. Allows faster re-runs.
   --output_unphaseable_variants OUTPUT_UNPHASEABLE_VARIANTS
                         If provided unphaseable variants will be saved to this file as npz. Allows faster re-runs.
   --output_differentially_methylated_sites OUTPUT_DIFFERENTIALLY_METHYLATED_SITES
@@ -234,23 +265,29 @@ LongHap outputs a phased VCF file by default. Optionally, it can also output a h
 
 #### Phased VCF 
 
-LongHap stores the phase information in the `GT` field and the phase block coordinates in the `PS` field of the output VCF file. 
+LongHap stores the phase information in the `GT` field and the phase block coordinates in the `PS` field of the output VCF file. Three further `FORMAT` fields describe how each variant was connected to the previous phased variant in the same block. That variant is not necessarily the adjacent heterozygous variant: variants LongHap could not phase are skipped.
 
+- `MP` is 1 if the phase of this variant relative to the previous phased variant in the same block was inferred from methylation, and 0 if it was inferred from sequence.
+- `NMP` is the number of methylation-inferred connections between the first variant of the phase block and this variant.
+- `TP` is the transition probability of that connection: the entry of the row-normalized transition matrix for the two haplotype states the Viterbi path chose. Because the transition matrices are symmetric, this is the larger of the probabilities of keeping and switching phase, so it lies between 0.5 and 1. It is the probability LongHap used to phase the variant, whether the connection came from sequence or from methylation. It is not a calibrated error probability. In particular, a connection supported by a few unanimous reads gets a `TP` close to 1, just like one supported by many.
+
+All four fields are `.` for variants that were not phased. `TP` is also `.` for the first variant of each phase block, which has no previous variant to connect to. Without `--methylation_calls`, `MP` and `NMP` are always 0. In the excerpt below (from the example data, run with methylation), the block starts at 10,777,732, so that variant has no `TP`. The variant at 10,950,498 was joined to the block by methylation, with a transition probability of 0.70. The variants after it are connected by sequence again (`MP=0`), while `NMP` keeps counting the one methylation join upstream of them.
 
 ```
 #CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	default
-chr1	13029010	.	A	T	46.8	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL	1|0:46:28:14,14:0.5:12771711:small_model:46,0,56
-chr1	13029690	.	T	C	62.1	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS	1/1:50:28:0,28:1:small_model:62,50,0:.
-chr1	13030093	.	T	TAC	22.8	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL	1|0:22:30:16,13:0.433333:12771711:small_model:22,0,33
-chr1	13030289	.	T	G	61.5	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS	1/1:50:30:0,30:1:small_model:61,49,0:.
-chr1	13030367	.	T	C	46.4	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL	1|0:46:30:16,14:0.466667:12771711:small_model:46,0,58
-chr1	13030751	.	C	CCT	36.9	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL	0|1:36:29:14,15:0.517241:12771711:small_model:36,0,42
-chr1	13030882	.	T	G	46.2	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL	1|0:46:29:15,14:0.482759:12771711:small_model:46,0,57
+chr1	10777732	.	T	A	27.2	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP:TP	1|0:27:39:27,12:0.307692:10777732:deepvariant:27,0,38:0:0:.
+...
+chr1	10898434	.	C	G	33.5	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP:TP	1|0:33:27:17,10:0.37037:10777732:small_model:33,0,49:0:0:1
+chr1	10914346	.	CTT	C	99	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS:MP:NMP:TP	1|0:39:32:2,15:0.46875:deepvariant:99,79,67:10777732:0:0:1
+chr1	10950235	.	T	G	55.8	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS:MP:NMP:TP	1/1:49:43:0,43:1:small_model:55,50,0:.:.:.:.
+chr1	10950498	.	C	T	45.9	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP:TP	0|1:46:42:26,16:0.380952:10777732:small_model:45,0,65:1:1:0.698529
+chr1	10951464	.	G	A	45.3	PASS	.	GT:GQ:DP:AD:VAF:PS:MID:PL:MP:NMP:TP	1|0:44:42:16,26:0.619048:10777732:small_model:45,0,49:0:1:1
+chr1	10956398	.	AACAC	A	99	PASS	.	GT:GQ:DP:AD:VAF:MID:PL:PS:MP:NMP:TP	0|1:52:35:2,16:0.457143:deepvariant:99,52,75:10777732:0:1:0.884911
 ```
 
 #### Additional outputs
 
-If `--output_blocks` is specified, LongHap will also write the phase block coordinates to the specified BED file.
+If `--output_blocks` is specified, LongHap will also write the phase block coordinates to the specified BED file, one line per phase block. Each block runs from its first to its last phased variant, so the blocks match the `PS` sets in the phased VCF. Note that the second and third columns are the 1-based VCF positions of these two variants, not 0-based BED coordinates.
 
 A haplotagged bam file can be requested using `--output_bam`. In the optional haplotagged BAM file, LongHap adds a custom `HP` tag to each read, indicating the haplotype assignment of the read.
 
@@ -289,7 +326,7 @@ For ONT and UL-ONT data, LongHap expects methylation states to be determined wit
 ```commandline
 modkit pileup \
     raw.ont.bam \
-    raw.ont.methylation.combined.bed.gz 
+    raw.ont.methylation.combined.bed.gz \
     --combine-strands \
     --modified-bases 5mC \
     --cpg \
@@ -302,23 +339,31 @@ This will generate a file called `raw.ont.methylation.combined.bed.gz`.
 
 ### Comparison to other phasing tools
 
-We benchmarked LongHap and other tools on HG002, using publicly available PacBio HiFi, ONT, and UL-ONT data. We find that LongHap generally outperforms all other tools. LongHap's integration of methylation information yields larger phasing improvements than MethPhaser - a recent tool that attempts to refine the phasing by another tool (e.g., WhatsHap) using methylation information, while also creating little computational overhead. For ONT data, LongPhase usually achieves lower switch error rate  by avoiding to phase "difficult" variants. LongHap's comprehensive embedding of SVs also allows it to phase them with greater accuracy than other tools.
+We benchmarked LongHap and other tools on HG002, using publicly available PacBio HiFi, ONT, and UL-ONT data. LongHap's main strength is phasing INDELs and SVs: across all three data types, it phases far more of them than LongPhase at a similar switch error rate, and does so with a lower switch error rate than WhatsHap, HapCUT2, and MethPhaser (F). For SNVs, LongHap without methylation is competitive with the most accurate tools on PacBio HiFi and ONT data. LongPhase usually achieves the lowest SNV switch error rate, partly by leaving more variants unphased (B). Adding methylation extends LongHap's phase blocks on PacBio HiFi and ONT data at the cost of a moderately higher switch and Hamming error rate (A, C & E). MethPhaser, which refines the phasing of another tool (e.g., WhatsHap) using methylation information, yields longer phase blocks than LongHap but with a higher error rate. On UL-ONT data, LongHap's SNV phasing is less accurate than that of WhatsHap and LongPhase.
 
 #### PacBio HiFi data (38x coverage, Read length N50: 18 kb)
-LongHap achieves switch and Hamming error rates as low as LongPhase (A & C), while also phasing a larger fraction of sites (B) and achieving longer phase blocks when using methylation information (E). LongHap also phases more SVs with great accuracy (F).
+Without methylation, LongHap achieves the lowest median SNV switch error rate of all tools, slightly below LongPhase, while phasing more SNVs than LongPhase (A & B). Its Hamming error rate is comparable to that of WhatsHap, HapCUT2, and LongPhase (C). Methylation increases LongHap's phase block N50 by about a third, while its switch error rate rises to the level of WhatsHap's (A & E). WhatsHap + MethPhaser achieves longer phase blocks, but with higher switch and Hamming error rates (A, C & E). LongHap phases about 95% of INDELs and SVs with the same switch error rate as LongPhase, which phases only about 84% of them (F).
 
 ![figures/performance_pacbio.png](figures/performance_pacbio.png)
 
 #### ONT R10.4.1 Dorado base calling data (45x coverage, Read length N50: 29 kb)
-LongHap achieves a lower switch error rate than and comparable Hamming error rate to WhatsHap and HapCUT2, but slightly higher than LongPhase (A & C). However, LongHap phases significantly more variants (B & F) and achieves longer phase blocks when using methylation information (E).
+Without methylation, LongHap achieves a lower SNV switch error rate than WhatsHap and HapCUT2 and a comparable Hamming error rate, but a higher error rate than LongPhase (A & C). LongHap phases more SNVs than LongPhase but slightly fewer than WhatsHap and HapCUT2 (B). Methylation increases LongHap's phase block N50 by about 40%, at the cost of higher switch and Hamming error rates (A, C & E). WhatsHap + MethPhaser achieves somewhat longer phase blocks with similar Hamming and higher switch error rates (A, C & E). LongHap phases about 92% of INDELs and SVs at a switch error rate close to LongPhase's, which phases fewer than 70% of them (F).
 
 ![figures/performance_ont.png](figures/performance_ont.png)
 
 #### UL-ONT R10.4.1 Dorado base calling data (44x coverage, Read length N50: 111 kb)
-LongHap achieves a lower switch error rate than WhatsHap and HapCUT2, but higher than LongPhase (A), and its Hamming error rate is substantially larger than for other tools (C & D). However, LongHap phases significantly more variants (B & F) and achieves longer phase blocks when using methylation information (E). 
+LongHap's SNV switch error rate is lower than HapCUT2's but about twice WhatsHap's and well above LongPhase's (A), and its Hamming error rate is substantially larger than for all other tools (C & D). LongHap phases more SNVs than LongPhase, but fewer than WhatsHap and HapCUT2 (B). Methylation increases phase block N50 only modestly on this data (E). For INDELs and SVs, LongHap remains competitive: it phases about 92% of them with a lower switch error rate than WhatsHap, HapCUT2, and MethPhaser, and phases far more of them than LongPhase (F).
 
+![figures/performance_ul_ont.png](figures/performance_ul_ont.png)
 
-![figures/performance_ulont.png](figures/performance_ulont.png)
+#### Variability across individuals
+How much methylation helps phasing depends on the individual. Besides HG002, we phased six HPRC samples (HG00609, HG00658, HG00738, HG01099, HG02723, HG02615) from PacBio HiFi data and evaluated them against their haplotype-resolved assemblies. HG002 has stronger haplotype-specific methylation than the other six, and only in HG002 are methylation-based block connections clearly better than chance (24% of LongHap's connections are wrong). In the other six individuals, 38–53% of the connections made by either LongHap or MethPhaser are wrong, close to the 50% expected for random orientation.
+
+The two methods respond to this weak signal differently. LongHap only connects blocks when the methylation evidence supports it, so it makes few connections in these samples: 93–389 per genome. Its within-block SNV switch error rate therefore rises by only 4–15% over the sequence-only baseline. MethPhaser, applied to the same baseline, makes 3–11 times as many connections (450–1,828 per genome) with similar error rates, and its within-block switch error rate rises by 15–76%. MethPhaser's larger phase block N50 gains in these samples (9.5–16.3% versus 1.5–6.4% for LongHap) therefore come largely from connections that are close to random. Benchmarking on HG002 alone overstates how much methylation improves phasing in other individuals.
+
+![figures/performance_across_individuals.png](figures/performance_across_individuals.png)
+
+The analysis and its data sources are described in [benchmarking/README.md](benchmarking/README.md#population-level-analysis).
 
 
 ### Computational requirements
@@ -328,12 +373,12 @@ Below we provide the run times for phasing chromosome 1 of HG002 using PacBio Hi
 
 | Data type     | Coverage | Read length N50 | LongHap Mode | Time (hh:mm:ss) | Memory (Gb) |
 |---------------|----------|------------------|--------------|-----------------|-------------|
-| PacBio HiFi   | 38x      | 18 kb           | Sequence only | 00:07:51        | 1.4         |
-| PacBio HiFi   | 38x      | 18 kb           | Sequence + Methylation | 00:06:16        | 15.8        |
-| ONT R10.4.1   | 45x      | 29 kb           | Sequence only | 00:08:19        | 1.7         |
-| ONT R10.4.1   | 45x      | 29 kb           | Sequence + Methylation | 00:16:16        | 23.5        |
-| UL-ONT R10.4.1| 44x      | 111 kb          | Sequence only | 00:17:01        | 1.4         |
-| UL-ONT R10.4.1| 44x      | 111 kb          | Sequence + Methylation | 00:10:37        | 11.5        |
+| PacBio HiFi   | 38x      | 18 kb           | Sequence only | 00:04:16        | 1.4         |
+| PacBio HiFi   | 38x      | 18 kb           | Sequence + Methylation | 00:10:57        | 15.2        |
+| ONT R10.4.1   | 45x      | 29 kb           | Sequence only | 00:10:34        | 1.7         |
+| ONT R10.4.1   | 45x      | 29 kb           | Sequence + Methylation | 00:17:34        | 23.6        |
+| UL-ONT R10.4.1| 44x      | 111 kb          | Sequence only | 00:16:21        | 1.5         |
+| UL-ONT R10.4.1| 44x      | 111 kb          | Sequence + Methylation | 00:21:36        | 9.9        |
 
 ### Citation
 

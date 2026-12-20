@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 import argparse
 import os
 import sys
@@ -32,9 +32,9 @@ class LongHap:
                  sample=None, force=False, max_allele_length=50000, min_allele_count=1, min_allele_count_meth=2,
                  min_base_quality=0, min_mapq=20,
                  use_supplementary=False, supplementary_distance=100000,
-                 min_meth_difference=0.0,
+                 min_meth_difference=0.0, dms_llr_thresh=None, read_llr_thresh=None, min_cpg_coverage=10,
                  # flank_snv=33, flank_indel=100,
-                 seqtech='pacbio'):
+                 seqtech='pacbio', ont_snv_fallback=True, use_lbp=True):
         self.chrom = chrom
         self.snvs_only = snvs_only
         self.multiallelics = multiallelics
@@ -46,6 +46,10 @@ class LongHap:
         self.max_meth_distance = max_meth_distance
         self.error_rate = error_rate
         self.llr_thresh = llr_thresh
+        # methylation-specific thresholds fall back to llr_thresh when not given
+        self.dms_llr_thresh = llr_thresh if dms_llr_thresh is None else dms_llr_thresh
+        self.read_llr_thresh = llr_thresh if read_llr_thresh is None else read_llr_thresh
+        self.min_cpg_coverage = min_cpg_coverage
         self.output_vcf = output_vcf
         self.output_blocks = output_blocks
         self.output_bam = output_bam
@@ -70,6 +74,12 @@ class LongHap:
         # self.flank_snv = flank_snv
         # self.flank_indel = flank_indel
         self.seqtech = seqtech
+        # ONT only: single-base SNV calls for variants that the 3-mer calls leave unphaseable
+        self.ont_snv_fallback = ont_snv_fallback
+        self._fallback_state = None
+        # re-estimate transitions around INDELs/SVs and low-support variants with loopy belief propagation;
+        # disabling it keeps the raw adjacent-pair transitions (ablation)
+        self.use_lbp = use_lbp
 
         for attr in ('output_transition_matrix', 'output_transition_matrix_meth',
                      'output_allele_coverage', 'output_unphaseable_variants'):
@@ -122,6 +132,12 @@ class LongHap:
         self.block_ends = []
         self.unphaseable = np.array([])
         self.phaseable = np.arange(self.num_variants)
+        # meth_transitions[i]: the transition leaving variant i (towards the next phaseable variant) was uninformative
+        # from read data and was filled in from methylation data
+        self.meth_transitions = np.zeros(self.transition_matrix.shape[2], dtype=bool)
+        # link_prob[i]: probability of the phase step from the previous phased variant in the block into variant i,
+        # as the final transition matrix gives it for the orientation the Viterbi chose; NaN where no step enters i
+        self.link_prob = np.full(self.transition_matrix.shape[2] + 1, np.nan)
 
     def infer_variant_transitions(self):
         """
@@ -152,8 +168,11 @@ class LongHap:
             logging.info('Inferring transition matrix from variant data')
             self.create_directed_graph_of_heterozygous_variants_from_reads()
 
-            logging.info('Rephasing complex variants and variants with low MAC')
-            self.rephase_difficult_variants()
+            if self.use_lbp:
+                logging.info('Rephasing complex variants and variants with low MAC')
+                self.rephase_difficult_variants()
+            else:
+                logging.info('Skipping loopy belief propagation for complex and low-support variants (--no_lbp)')
 
             for i in range(self.transition_matrix.shape[2]):
                 self.transition_matrix[:, :, i] = self.mirror_transition(self.transition_matrix[:, :, i],
@@ -176,6 +195,26 @@ class LongHap:
     def infer_methylation_transitions(self):
         """
         Infer transition matrix from methylation calls
+        """
+        # snapshot uncertain transitions so methylation-derived ones can be identified afterwards; diffing (rather
+        # than recording at write time) also covers the path that loads a cached methylation transition matrix
+        uncertain_before = self.uncertain_transition_mask(self.transition_matrix)
+        self._infer_methylation_transitions()
+        if self.methylation_calls_f is not None:
+            self.meth_transitions = uncertain_before & ~self.uncertain_transition_mask(self.transition_matrix)
+
+    @staticmethod
+    def uncertain_transition_mask(transition_matrix):
+        """
+        Boolean mask of transitions that are uninformative (all entries 0.5)
+        :param transition_matrix: np.array (2, 2, n)
+        :return: np.array (n,) of bool
+        """
+        return np.isclose(transition_matrix, 0.5).all(axis=(0, 1))
+
+    def _infer_methylation_transitions(self):
+        """
+        Fill in uncertain transitions from methylation calls, or load a cached methylation transition matrix
         """
         # check if necessary information for methylation phasing are given and if intermediate files can be re-used
         if (self.methylation_calls_f is not None and
@@ -205,7 +244,7 @@ class LongHap:
                                  'respectively.')
             # get putative differentially methylated sites
             self.methylation_calls = self.methylation_calls[(self.methylation_calls.chrom == self.chrom) &
-                                                            (self.methylation_calls.coverage >= 10) &
+                                                            (self.methylation_calls.coverage >= self.min_cpg_coverage) &
                                                             (self.methylation_calls.ratio > 20) &
                                                             (self.methylation_calls.ratio < 80)]
             logging.info('Complementing variant transition matrix with methylation data')
@@ -419,6 +458,7 @@ class LongHap:
             return -1, qpos, r_idx, operation, length
 
         state = None
+        self._fallback_state = None
         # SNV
         if len(allele_ref) == len(allele_a) == len(allele_b) == 1:
             if self.seqtech == "pacbio":
@@ -451,8 +491,15 @@ class LongHap:
                 elif allele_q == allele_b:
                     state = 1
                 else:
-                    # do realignment
-                    pass
+                    # The 3-mer is inconclusive, e.g. a read error or a second variant next
+                    # to the SNV. Remember the single-base call; it is only used for variants
+                    # whose 3-mer evidence fails the strand filter, see
+                    # create_directed_graph_of_heterozygous_variants_from_reads.
+                    centre = query_sequence[qpos]
+                    if centre == allele_a[1]:
+                        self._fallback_state = 0
+                    elif centre == allele_b[1]:
+                        self._fallback_state = 1
 
         # insertion
         elif allele_ref == allele_a and len(allele_ref) < len(allele_b):
@@ -1050,18 +1097,18 @@ class LongHap:
 
             # methylated sites must have a  an LLR > 3
             meth_states_hap1 = np.zeros_like(meth_hap1) - 1
-            meth_states_hap1 = np.where(meth_hap1 - unmeth_hap1 > self.llr_thresh, 1, meth_states_hap1)
+            meth_states_hap1 = np.where(meth_hap1 - unmeth_hap1 > self.dms_llr_thresh, 1, meth_states_hap1)
             # unmethylated sites must have  an LLR < -3
-            meth_states_hap1 = np.where(unmeth_hap1 - meth_hap1 > self.llr_thresh, 0, meth_states_hap1)
+            meth_states_hap1 = np.where(unmeth_hap1 - meth_hap1 > self.dms_llr_thresh, 0, meth_states_hap1)
 
             meth_hap2 = methylation_probs[reads_hap2].sum(axis=0)
             unmeth_hap2 = unmethylated_probs[reads_hap2].sum(axis=0)
 
             # methylated sites must have an LLR > 3
             meth_states_hap2 = np.zeros_like(meth_hap2) - 1
-            meth_states_hap2 = np.where(meth_hap2 - unmeth_hap2 > self.llr_thresh, 1, meth_states_hap2)
+            meth_states_hap2 = np.where(meth_hap2 - unmeth_hap2 > self.dms_llr_thresh, 1, meth_states_hap2)
             # unmethylated sites must have an LLR < -3
-            meth_states_hap2 = np.where(unmeth_hap2 - meth_hap2 > self.llr_thresh, 0, meth_states_hap2)
+            meth_states_hap2 = np.where(unmeth_hap2 - meth_hap2 > self.dms_llr_thresh, 0, meth_states_hap2)
 
             # How far apart the two haplotypes actually are, per read.  The LLRs
             # above are sums, so they grow with depth: at 14x a haplotype clears
@@ -1116,10 +1163,10 @@ class LongHap:
                                                                                                 unassigned, diff_meth))
             prev_unassigned = unassigned.copy()
             # assign reads based A > B and A > 0.5
-            reads_hap1 = np.concatenate([reads_hap1, np.array(unassigned)[p_hap1 - p_hap2 > self.llr_thresh]])
-            reads_hap2 = np.concatenate([reads_hap2, np.array(unassigned)[p_hap2 - p_hap1 > self.llr_thresh]])
-            unassigned = np.array(unassigned)[~(p_hap1 - p_hap2 > self.llr_thresh) &
-                                              ~(p_hap2 - p_hap1 > self.llr_thresh)]
+            reads_hap1 = np.concatenate([reads_hap1, np.array(unassigned)[p_hap1 - p_hap2 > self.read_llr_thresh]])
+            reads_hap2 = np.concatenate([reads_hap2, np.array(unassigned)[p_hap2 - p_hap1 > self.read_llr_thresh]])
+            unassigned = np.array(unassigned)[~(p_hap1 - p_hap2 > self.read_llr_thresh) &
+                                              ~(p_hap2 - p_hap1 > self.read_llr_thresh)]
         if last_diff_meth_sites is not None:
             self.differentially_methylated_sites.append(last_diff_meth_sites)
         v_a = self.phaseable[idx_var_a]
@@ -1637,6 +1684,42 @@ class LongHap:
     #             prev_base = base
     #     return False
 
+    def add_fallback_calls(self, strands, fallback_calls, conflicting_calls):
+        """
+        Rescue ONT SNVs that the 3-mer allele calls leave unphaseable
+
+        The 3-mer match in get_state_at_variant fails whenever a read has an error
+        next to the SNV, or a second variant sits next to it, and those observations
+        are lost. Matching the single base alone recovers them but also admits reads
+        the 3-mer rightly rejects, which costs accuracy at sites that were fine. So
+        the single-base calls are added only for variants whose 3-mer evidence fails
+        the strand filter, and the filter is then applied to the combined counts.
+        Variants that pass on 3-mer evidence are left exactly as they are.
+
+        For a read split into several alignments, a 3-mer call from any of them takes
+        precedence, and the read is skipped where its alignments disagree, at either
+        level.
+        :param strands: np.array, (allele, strand, variant) counts of 3-mer calls, updated in place
+        :param fallback_calls: dict, variant idx -> {read_name: (state, strand)}
+        :param conflicting_calls: set, (read_name, idx) whose alignments gave disagreeing 3-mer calls
+        """
+        depth = strands.sum(axis=1)
+        fails = (strands == 0).any(axis=(0, 1)) | (depth.min(axis=0) == 0)
+        n_added = n_conflicting = 0
+        for i in np.where(fails)[0]:
+            for read_name, (state, strand) in fallback_calls.get(int(i), {}).items():
+                if state == -1 or (read_name, int(i)) in conflicting_calls:
+                    n_conflicting += 1
+                    continue
+                if self.read_states[read_name].get(str(i)) not in (None, -1):
+                    continue
+                self.read_states[read_name][str(i)] = state
+                self.allele_coverage[state, i] += 1
+                strands[state, strand, i] += 1
+                n_added += 1
+        logging.info(f'Added {n_added} single-base SNV observations to {int(fails.sum())} variants without '
+                     f'enough 3-mer evidence; skipped {n_conflicting} from alignments that disagree')
+
     def accumulate_transitions_from_read_states(self):
         """
         Count, for every read, the transitions between the variants it resolves
@@ -1686,8 +1769,13 @@ class LongHap:
         min_var_idx = 0
         warned = False
         # iterate over all reads
+        use_fallback = self.seqtech == 'ont' and self.ont_snv_fallback
         if self.seqtech == 'ont':
             strands = np.zeros((2, 2, self.num_variants))
+        # variant idx -> {read_name: (state, strand)}; state -1 marks segments of one read that disagree
+        fallback_calls = defaultdict(dict)
+        # (read_name, idx) whose segments gave disagreeing 3-mer calls
+        conflicting_calls = set()
         # variant_homopolymer_mapping = {}
         for read in tqdm(self.alignments.fetch(self.chrom)):
             if (read.is_secondary or read.is_duplicate or read.is_unmapped or read.is_qcfail or
@@ -1740,11 +1828,20 @@ class LongHap:
                 if seen and previous not in (None, -1):
                     if state not in (None, -1) and state != previous:
                         self.read_states[read_name][str(i)] = -1
+                        conflicting_calls.add((read_name, i))
                         self.allele_coverage[previous, i] -= 1
                         if self.seqtech == 'ont':
                             strands[previous, 0 if read.is_forward else 1, i] -= 1
                     prev_state = self.read_states[read_name][str(i)]
                     continue
+
+                if use_fallback and state is None and self._fallback_state is not None:
+                    fb_strand = 0 if read.is_forward else 1
+                    earlier = fallback_calls[i].get(read_name)
+                    if earlier is None:
+                        fallback_calls[i][read_name] = (self._fallback_state, fb_strand)
+                    elif earlier[0] != self._fallback_state:
+                        fallback_calls[i][read_name] = (-1, None)
 
                 if state != -1 and state is not None:
                     self.allele_coverage[state, i] += 1
@@ -1788,6 +1885,8 @@ class LongHap:
             #             next_state = self.read_states[read_name].get(str(n + 1))
             #             if next_state is not None and next_state != -1 and str(n + 1) in query_idx_vars:
             #                 self.transition_matrix[state, next_state, n] += 1
+        if use_fallback:
+            self.add_fallback_calls(strands, fallback_calls, conflicting_calls)
         self.accumulate_transitions_from_read_states()
 
         if self.seqtech == 'ont':
@@ -1844,6 +1943,10 @@ class LongHap:
         # initial probabilities
         delta[:, 0] = np.log([0.5, 0.5])
         phi[:, 0] = [0, 1]
+        # probabilities, kept to report the chosen step at each link once the path is known
+        step_matrix = transition_matrix / transition_matrix.sum(axis=1, keepdims=True)
+        # is_link[l]: the step from position l - 1 into l lies inside a block (i.e. l does not start one)
+        is_link = np.zeros(transition_matrix.shape[2] + 1, dtype=bool)
         transition_matrix = np.log(np.where(transition_matrix == 0, 1e-20, transition_matrix))
         l = 0
         if delta.shape[1] > 1:
@@ -1864,6 +1967,7 @@ class LongHap:
                     phi[:, l] = [0, 1]
                     continue
 
+                is_link[l] = True
                 # calculate path probabilities
                 delta[0, l] = np.max(delta[:, l - 1] + transition_matrix[0, :, l - 1])
                 delta[1, l] = np.max(delta[:, l - 1] + transition_matrix[1, :, l - 1])
@@ -1880,6 +1984,11 @@ class LongHap:
         hap_1 = np.where(hap_0 == 0, 1, 0)
         hap_1 = np.where(hap_0 == -1, -1, hap_1)
 
+        # probability of each step the path takes; a step touching a variant left unphased (a single-variant block)
+        # is not a link either
+        steps = np.flatnonzero(is_link[1:] & (hap[:-1] >= 0) & (hap[1:] >= 0)) + 1
+        self.link_prob[self.phaseable[steps]] = step_matrix[hap[steps - 1], hap[steps], steps - 1]
+
         # add delta's for phaseable variants
         self.delta[:, self.phaseable] = delta
         self.haplotypes[:, self.phaseable] = np.vstack([hap_0, hap_1])
@@ -1894,12 +2003,26 @@ class LongHap:
         vcf = VCF(self.vcf_f)
         has_allele_level_info = vcf.contains('LV')  # has bubble info level
         vcf.add_format_to_header({'ID': "PS", "Number": 1, 'Type': "Integer", "Description": "Phase block ID"})
+        for tag, desc in (("MP", "1 if the phase of this variant relative to the previous phased variant in the same "
+                                 "phase block was inferred from methylation data, else 0"),
+                          ("NMP", "Number of methylation-inferred phase connections between the first variant of "
+                                  "the phase block and this variant")):
+            if not vcf.contains(tag):
+                vcf.add_format_to_header({'ID': tag, "Number": 1, 'Type': "Integer", "Description": desc})
+        if not vcf.contains('TP'):
+            vcf.add_format_to_header({'ID': 'TP', "Number": 1, 'Type': "Float",
+                                      "Description": "Transition probability: probability of the phase of this "
+                                                     "variant relative to the previous phased variant in the same "
+                                                     "phase block as used by the phasing. Missing for the first "
+                                                     "variant of a block"})
         # initialize phased VCF
         vcf_phased = Writer(self.output_vcf, vcf, 'wz')
         v_idx = 0
         block_id = None
         block_ends = deque(self.block_ends)
         block_end = block_ends.popleft() if block_ends else -1
+        prev_phased_idx = None  # index of previous phased variant in the current block
+        n_meth = 0  # methylation-inferred connections since the start of the current block
         for v in vcf(self.chrom):
 
             if (v.gt_types != 1 or not (v.is_snp or (v.is_indel and not self.snvs_only)) or
@@ -1912,6 +2035,9 @@ class LongHap:
                 gt.append(False)
                 v.genotypes = [gt]
                 v.set_format("PS", np.array([np.nan]))
+                v.set_format("MP", np.array([np.nan]))
+                v.set_format("NMP", np.array([np.nan]))
+                v.set_format("TP", np.array([np.nan], dtype=np.float32))
                 vcf_phased.write_record(v)
             else:
                 if self.haplotypes[0, v_idx] == -1:
@@ -1919,16 +2045,30 @@ class LongHap:
                     gt.append(False)
                     v.genotypes = [gt]
                     v.set_format("PS", np.array([np.nan]))
+                    v.set_format("MP", np.array([np.nan]))
+                    v.set_format("NMP", np.array([np.nan]))
+                    v.set_format("TP", np.array([np.nan], dtype=np.float32))
                     vcf_phased.write_record(v)
                 else:
                     # increment phase set ID
                     if v_idx > block_end:
                         block_id = v.POS
                         block_end = block_ends.popleft() if block_ends else v_idx
+                        prev_phased_idx = None
+                        n_meth = 0
                     # assign phase set
                     if block_id is None:
                         block_id = v.POS
                     v.set_format("PS", np.array([block_id]))
+                    # was the connection from the previous phased variant in this block inferred from methylation?
+                    meth_link = prev_phased_idx is not None and bool(self.meth_transitions[prev_phased_idx])
+                    n_meth += meth_link
+                    v.set_format("MP", np.array([int(meth_link)]))
+                    v.set_format("NMP", np.array([n_meth]))
+                    # the first variant of a block has no incoming step, so its TP is missing rather than 1
+                    tp = self.link_prob[v_idx] if prev_phased_idx is not None else np.nan
+                    v.set_format("TP", np.array([tp], dtype=np.float32))
+                    prev_phased_idx = v_idx
                     gt = [self.idx_variant_mapping[v_idx]['gt'][i] for i in self.haplotypes[:, v_idx]]
                     gt.append(True)
                     v.genotypes = [gt]
@@ -1937,24 +2077,20 @@ class LongHap:
 
     def write_haplotype_blocks(self):
         """
-        Write haplotype block boundaries
+        Write haplotype block boundaries. Each block runs from its first to its last phased variant, matching the PS
+        sets in the phased VCF. The start must come from the phased haplotypes, not the transition matrix: variants
+        marked unphaseable (e.g. in connect_phase_blocks) can keep informative transitions, which previously pulled
+        block starts upstream onto unphased variants.
         """
-        start = 0
-        haplotype_blocks = open(self.output_blocks, 'w')
-        n = self.transition_matrix.shape[-1]
-        while start < n and np.allclose(self.transition_matrix[:, :, start], 0.5):
-            start += 1
-        if start >= n:
-            haplotype_blocks.close()
-            return
-        for end in self.block_ends:
-            haplotype_blocks.write(f'{self.chrom}\t{self.idx_variant_mapping[start]["POS"]}\t'
-                                   f'{self.idx_variant_mapping[end]["POS"]}\n')
-            start = end + 1
-            while start < self.transition_matrix.shape[-1] and np.allclose(self.transition_matrix[:, :, start], 0.5):
-                start += 1
-
-        haplotype_blocks.close()
+        phased = np.flatnonzero(self.haplotypes[0, :] != -1)
+        with open(self.output_blocks, 'w') as haplotype_blocks:
+            prev_end = -1
+            for end in self.block_ends:
+                # first phased variant after the previous block's end
+                start = phased[np.searchsorted(phased, prev_end, side='right')]
+                haplotype_blocks.write(f'{self.chrom}\t{self.idx_variant_mapping[start]["POS"]}\t'
+                                       f'{self.idx_variant_mapping[end]["POS"]}\n')
+                prev_end = end
 
     def get_methylation_based_haplotag(self, read_name, meth_hap):
         """
@@ -2225,8 +2361,12 @@ def read_phasing(args):
                       use_supplementary=args.use_supplementary,
                       supplementary_distance=args.supplementary_distance,
                       min_meth_difference=args.min_meth_difference,
+                      dms_llr_thresh=args.dms_llr_thresh, read_llr_thresh=args.read_llr_thresh,
+                      min_cpg_coverage=args.min_cpg_coverage,
                       sample=args.sample, llr_thresh=args.llr_thresh, error_rate=args.error_rate,
                       max_meth_distance=args.max_meth_distance,
+                      ont_snv_fallback=not args.no_ont_snv_fallback,
+                      use_lbp=not args.no_lbp,
                       # flank_snv=flank_snv, flank_indel=flank_indel,
                       )
     if longhap.num_variants > 0:
@@ -2247,12 +2387,19 @@ def main(argv=None):
     parser.add_argument('-c', '--chrom', help='Chromosome', required=True)
     parser.add_argument('-m', '--methylation_calls', help='Methylation calls from pileup model',
                         required=False, default=None)
-    parser.add_argument('--snvs_only', help='Whether to phase SNVs only ["False]',
+    parser.add_argument('--snvs_only', help='Whether to phase SNVs only [False]',
                         default=False, action='store_true')
     parser.add_argument('--multiallelics', help='Also phase multiallelic variants or not [False]',
                         default=False, action='store_true')
     parser.add_argument('--ont', help='Data is Oxford Nanopore data [False]', default=False, action='store_true')
     parser.add_argument('--pacbio', help='Data is PacBio HiFi data [False]', default=False, action='store_true')
+    parser.add_argument('--no_ont_snv_fallback', default=False, action='store_true',
+                        help='ONT only: phase SNVs from 3-mer matches alone. By default a variant whose 3-mer '
+                             'evidence fails the strand filter is retried with single-base matches [use fallback]')
+    parser.add_argument('--no_lbp', default=False, action='store_true',
+                        help='Do not re-estimate transitions around INDELs, SVs and low-support variants with loopy '
+                             'belief propagation; use the adjacent-pair transitions only. Intended for ablation '
+                             'analyses [use loopy belief propagation]')
     parser.add_argument('--max_allele_length', default=50000, type=int,
                         help='Maximum length of alleles to consider for phasing in bp [50000]',)
     parser.add_argument('--min_allele_count',
@@ -2262,7 +2409,8 @@ def main(argv=None):
                         help='How many examples of the minor allele must be present in the reads to consider the '
                                 'variant for methylation phasing [2]', type=int, default=2)
     parser.add_argument('--min_base_quality',
-                        help='Minimum base quality to consider a base for phasing. Only affects SNP phasing. [0]',
+                        help='Bases at or below this quality are ignored. Only affects SNV phasing. '
+                             '0 is recommended for both PacBio and ONT data [0]',
                         type=int, default=0)
     parser.add_argument('--min_mapq', help='Minimum mapping quality to consider a read for phasing [20]',
                         type=int, default=20)
@@ -2284,6 +2432,15 @@ def main(argv=None):
                         help='Log-likelihood ratio threshold for ' 'determining methylation states,'
                              ' and read haplotagging [3]',
                         type=float, default=3)
+    parser.add_argument('--dms_llr_thresh', type=float, default=None, metavar='T',
+                        help='Log-likelihood ratio threshold for calling the methylation state of a CpG on each '
+                             'haplotype, which defines differentially methylated sites [--llr_thresh]')
+    parser.add_argument('--read_llr_thresh', type=float, default=None, metavar='T',
+                        help='Log-likelihood ratio threshold for assigning a read not anchored by variants to a '
+                             'haplotype based on its methylation [--llr_thresh]')
+    parser.add_argument('--min_cpg_coverage', type=int, default=10, metavar='N',
+                        help='Minimum read coverage (both haplotypes pooled) for a CpG to be considered as a '
+                             'differentially methylated site [10]')
     parser.add_argument('--error_rate', help='Per-base error rate assumed when '
                                              'haplotagging reads [1e-3]', type=float, default=1e-3)
     parser.add_argument('--max_meth_distance', help='Search window around an uncertain '
@@ -2312,8 +2469,8 @@ def main(argv=None):
                         help='If provided read names covering a specific variant will be saved to this file as json.'
                              ' Allows faster re-runs. ')
     parser.add_argument('--output_allele_coverage', required=False, default=None,
-                        help='If provided allele coverage will be saved to this file as npy (.npy). '
-                             'Sites with one allele absent from reads bill be ignored. Allows faster re-runs.')
+                        help='If provided allele coverage will be saved to this file as npz (.npz). '
+                             'Sites with one allele absent from reads will be ignored. Allows faster re-runs.')
     parser.add_argument('--output_unphaseable_variants', required=False, default=None,
                         help='If provided unphaseable variants will be saved to this file as npz. '
                              'Allows faster re-runs.')
